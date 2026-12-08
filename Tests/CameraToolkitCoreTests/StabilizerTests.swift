@@ -447,6 +447,57 @@ final class StabilizerTests: XCTestCase {
         }
     }
 
+    func testTheIntermediateGoesToTheLocalDiskOnlyForANetworkCopyWithRoom() {
+        let output = URL(fileURLWithPath: "/Volumes/NAS/Event/Edited/Rec709")
+        let local = URL(fileURLWithPath: "/tmp/Intermediates")
+        let gb: Int64 = 1_000_000_000
+        func pick(isLocal: Bool?, bytes: Int64?, free: Int64?) -> URL? {
+            StabilizedGradeChain.intermediateFolder(
+                outputFolder: output, intermediateBytes: bytes, margin: 5 * gb, local: local,
+                isLocalVolume: { _ in isLocal }, availableBytes: { _ in free }
+            )
+        }
+        XCTAssertEqual(pick(isLocal: false, bytes: 30 * gb, free: 200 * gb), local, "a copy on the NAS: intermediate on this Mac")
+        XCTAssertNil(pick(isLocal: true, bytes: 30 * gb, free: 200 * gb), "a local drive copy keeps it beside the copy")
+        XCTAssertNil(pick(isLocal: false, bytes: 30 * gb, free: 34 * gb), "not enough room here (with the margin): the old place")
+        XCTAssertNil(pick(isLocal: nil, bytes: 30 * gb, free: 200 * gb), "unknown volume: the old place")
+        XCTAssertNil(pick(isLocal: false, bytes: nil, free: 200 * gb), "unknown size: the old place")
+    }
+
+    func testAChainCanWriteItsIntermediateToAnotherFolder() async throws {
+        try await withTemporaryDirectoryAsync { root in
+            let originals = root.appendingPathComponent("NAS/2026/Trip/Originals/A7V", isDirectory: true)
+            try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+            let source = originals.appendingPathComponent("C0001.MOV")
+            try GradedVideoExporterTests.makeClip(at: source)
+            let movie = try Data(contentsOf: source)
+            let edited = root.appendingPathComponent("NAS/2026/Trip/Edited", isDirectory: true)
+            var request = GradedRenderRequest(
+                source: source,
+                recipe: GradeRecipe(grade: .converted, profile: .sLog3SGamut3Cine, range: .full),
+                sourceKey: "C0001.MOV|1|1",
+                sourceModifiedAt: Date(timeIntervalSince1970: 1_780_000_000),
+                outputFolder: GradedRenderNaming.outputFolder(editedRoot: edited)
+            )
+            request.stabilization = RenderStabilization(settings: StabilizationSettings(smoothing: .medium))
+            let local = root.appendingPathComponent("Local/Intermediates", isDirectory: true)
+            let runner = FakeRunner(lines: Self.gyroflowOutput, writesOutput: movie)
+            let prepared = try StabilizedGradeChain.prepare(
+                request, stabilizer: stabilizer(runner, root: root), intermediateFolder: local, rangeOf: { _ in .video }
+            )
+            XCTAssertTrue(prepared.intermediate.path.hasPrefix(local.path + "/"), prepared.intermediate.path)
+            XCTAssertEqual(prepared.request.outputFolder, request.outputFolder, "the graded copy still goes to the event")
+
+            let exporter = GradedVideoExporter()
+            exporter.requireHardwareEncoder = false
+            let result = try exporter.render(prepared.request)
+            StabilizedGradeChain.cleanUp(prepared)
+            guard case .rendered(let url, _) = result else { return XCTFail("expected a render, got \(result)") }
+            XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL, request.outputFolder.standardizedFileURL)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.intermediate.path), "intermediate deleted")
+        }
+    }
+
     func testAChainWithoutGyroflowSaysSo() throws {
         var request = GradedRenderRequest(
             source: URL(fileURLWithPath: "/Volumes/Buffer/C0001.MP4"),
