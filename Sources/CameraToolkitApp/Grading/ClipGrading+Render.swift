@@ -31,7 +31,7 @@ extension ClipGrading {
         if path.hasPrefix(nasEvent + "/") { return locations.nasEditedRoot(for: event) }
         let driveRoot = locations.driveRoot(for: policy)
         if VolumeInfo.isAvailable(driveRoot) { return locations.editedRoot(for: event, policy: policy) }
-        if NASDirectApply.isNASUsable(locations) { return locations.nasEditedRoot(for: event) }
+        if NASEventDiscovery.nasRootIsMounted(locations) { return locations.nasEditedRoot(for: event) }
         return nil
     }
 

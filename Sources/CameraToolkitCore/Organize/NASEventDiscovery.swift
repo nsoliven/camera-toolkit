@@ -377,6 +377,18 @@ public enum NASEventDiscovery {
 
     /// A NAS root that is mounted, is a folder, and is not one of the drive
     /// roots (or nested with one) — otherwise drive discovery owns the files.
+    /// `nasRootIsUsable` without touching the NAS: its share is mounted and
+    /// it is not a drive root. Safe on the main actor; the job that writes
+    /// there checks the folder itself.
+    public static func nasRootIsMounted(_ locations: EventStorageLocations) -> Bool {
+        let root = locations.nasRoot.path
+        guard VolumeInfo.isAvailable(locations.nasRoot) else { return false }
+        for drive in [locations.bufferRoot.path, locations.privateStagingRoot.path] {
+            if drive == root || drive.hasPrefix(root + "/") || root.hasPrefix(drive + "/") { return false }
+        }
+        return true
+    }
+
     static func nasRootIsUsable(_ locations: EventStorageLocations) -> Bool {
         let root = locations.nasRoot.path
         guard VolumeInfo.isAvailable(locations.nasRoot),
