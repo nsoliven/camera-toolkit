@@ -3132,6 +3132,13 @@ struct TileRenderBadge: View {
             case .rendering:
                 Label("Rendering", systemImage: "gearshape.2.fill")
                     .help("Its copy is being made now — progress is in Jobs.")
+            case .failed(let why):
+                Label {
+                    Text("Render failed")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
+                .help("No copy was made: \(why) Render it again to retry; Jobs has the full record.")
             }
         }
         .lineLimit(1)

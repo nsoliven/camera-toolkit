@@ -430,7 +430,10 @@ extension ClipGrading {
                 },
                 jobID: jobID,
                 operation: { progress in
-                    let outcome = try Self.runRender(requests, renderer: renderer, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
+                    let clips = requests.map { (key: $0.sourceKey, name: $0.source.lastPathComponent) }
+                    let outcome = try marks.failures.watching(clips: clips, failures: { $0.failures }) {
+                        try Self.runRender(requests, renderer: renderer, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
+                    }
                     let problems = Self.recordRenderedCopies(placed, outcome: outcome, requests: requests, locations: locations, catalogURL: catalogURL, progress: progress)
                     return ImmichSendRenderResult(outcome: outcome, recordProblems: problems)
                 },
