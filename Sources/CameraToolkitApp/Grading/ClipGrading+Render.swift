@@ -406,22 +406,28 @@ extension ClipGrading {
         let locations = workspace.locations
         let catalogURL = model.catalogURLForImmich
         let placed = Self.placedForRecording(requests, events: plan.eventBySourceKey, locations: locations)
+        let marks = trackRenderJob(keys: requests.map(\.sourceKey))
         model.enqueueFileJob(
             action: .gradeRender,
             queuedNote: "\(title).",
             detail: detail,
-            skippedNote: "Did not start: nothing to render. Nothing changed."
+            skippedNote: "Did not start: nothing to render. Nothing changed.",
+            onDropped: marks.ended
         ) { [weak self] (jobID: UUID) in
             guard let self else { return }
             let stop = RenderStopFlag()
             model.registerStop(jobID: jobID) { stop.stop() }
             let model = self.model
-            model.runBackgroundJob(
+            marks.started()
+            let started = model.runBackgroundJob(
                 action: .gradeRender,
                 runningNote: "\(title)…",
                 logTitle: title,
                 logDetail: detail,
-                onSettled: { @MainActor in model.unregisterStop(jobID: jobID) },
+                onSettled: { @MainActor in
+                    model.unregisterStop(jobID: jobID)
+                    marks.ended()
+                },
                 jobID: jobID,
                 operation: { progress in
                     let outcome = try Self.runRender(requests, renderer: renderer, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
@@ -438,6 +444,7 @@ extension ClipGrading {
                     return summary
                 }
             )
+            if started == nil { marks.ended() }
         }
     }
 

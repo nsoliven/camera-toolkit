@@ -441,6 +441,8 @@ struct StackTileView: View {
     var gradeMark: TileGradeMark? = nil
     /// The app made this burst one Immich stack.
     var isStackedInImmich = false
+    /// Waiting for, or in, a render or stabilize job.
+    var renderState: ClipRenderState? = nil
     /// Toggles the inline expansion of a burst. Nil falls back to `onOpen`.
     var onExpand: (() -> Void)? = nil
     /// Opens playback for a video tile. Nil falls back to `onOpen`… callers
@@ -464,6 +466,9 @@ struct StackTileView: View {
                         if let badge {
                             Label(badge.label, systemImage: badge.symbol)
                                 .photoBadgeScrim()
+                        }
+                        if let renderState {
+                            TileRenderBadge(state: renderState)
                         }
                         Spacer(minLength: 0)
                         if stack.isBurst {
@@ -619,6 +624,7 @@ extension StackTileView: @preconcurrency Equatable {
             && lhs.orientation == rhs.orientation
             && lhs.gradeMark == rhs.gradeMark
             && lhs.isStackedInImmich == rhs.isStackedInImmich
+            && lhs.renderState == rhs.renderState
             && lhs.retryToken == rhs.retryToken
     }
 }
@@ -1133,9 +1139,10 @@ struct OrganizeStatusLine: View {
                 if let job = model.activeJob {
                     ProgressView(value: job.progress)
                         .frame(width: 120)
-                    Text(job.note)
+                    Text(model.queueNotice ?? job.note)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    JobsWaitingChip(model: model)
                 } else {
                     Text(model.statusMessage)
                         .lineLimit(1)
@@ -1180,6 +1187,8 @@ struct OrganizeGrid<MenuContent: View>: View {
     var orientationForFile: (OrganizeFile) -> Int? = { _ in nil }
     /// A tile's colour: graded picture, or a quiet flat-log marker.
     var gradeForStack: (OrganizeStack) -> TileGradeMark? = { _ in nil }
+    /// "Queued" / "Rendering" for a clip in the render queue.
+    var renderStateForStack: (OrganizeStack) -> ClipRenderState? = { _ in nil }
     /// Whether the app made this burst an Immich stack, given the event the
     /// tile is already drawn for (no other assignment read per tile).
     var immichStackedForStack: (OrganizeStack, UUID?) -> Bool = { _, _ in false }
@@ -1440,6 +1449,7 @@ struct OrganizeGrid<MenuContent: View>: View {
                 orientation: orientationForFile(stack.coverItem.primary),
                 gradeMark: gradeForStack(stack),
                 isStackedInImmich: stack.isBurst && immichStackedForStack(stack, assigned.event?.id),
+                renderState: renderStateForStack(stack),
                 onExpand: { workspace.setExpanded(stack.id, expanded: true) },
                 onPlay: { onOpen(stack, 0) },
                 onOpen: { onOpen(stack, 0) },
@@ -3105,5 +3115,26 @@ final class TimeObserverToken {
 
     func remove() {
         player?.removeTimeObserver(token)
+    }
+}
+
+/// "Queued" or "Rendering" on a clip's tile while a stabilize or graded
+/// render job waits for, or is making, its copy. Details are in Jobs.
+struct TileRenderBadge: View {
+    let state: ClipRenderState
+
+    var body: some View {
+        Group {
+            switch state {
+            case .queued:
+                Label("Queued", systemImage: "clock")
+                    .help("Waiting in Jobs for its render. Jobs run one at a time; this one starts on its own.")
+            case .rendering:
+                Label("Rendering", systemImage: "gearshape.2.fill")
+                    .help("Its copy is being made now — progress is in Jobs.")
+            }
+        }
+        .lineLimit(1)
+        .photoBadgeScrim()
     }
 }

@@ -372,6 +372,7 @@ struct UnsortedBoardView: View {
             badge: { _ in nil },
             orientationForFile: { workspace.savedTurns(for: $0) },
             gradeForStack: { workspace.grading.tileMark(for: $0) },
+            renderStateForStack: { workspace.grading.renderState(for: $0) },
             onOpen: { stack, frame in
                 workspace.focus(stackID: stack.id)
                 previewFrameIndex = frame

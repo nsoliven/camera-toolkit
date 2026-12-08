@@ -773,6 +773,11 @@ private struct SidebarFooter: View {
                             if let job {
                                 ProgressView(value: job.progress)
                                     .frame(width: 44)
+                                if model.waitingJobCount > 0 {
+                                    Text("+\(model.waitingJobCount)")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
                             } else if let detail {
                                 Text(detail)
                                     .foregroundStyle(.secondary)
@@ -781,7 +786,7 @@ private struct SidebarFooter: View {
                         }
                     }
                     .buttonStyle(.glass)
-                    .help(detail.map { "Jobs — \($0)" } ?? "Show copy, archive, and scan jobs")
+                    .help(detail.map { "Jobs — \($0)" + (model.waitingJobCount > 0 ? ". \(model.waitingJobCount) more waiting; they run one at a time." : "") } ?? "Show copy, archive, and scan jobs")
                     Spacer(minLength: 0)
                     Menu {
                         Button(workspace.faceEngineInstalled ? "People…" : "People… (Face Engine Missing)") {

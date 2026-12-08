@@ -140,7 +140,7 @@ struct TransferQueueView: View {
             QueuedFileJobDetail(
                 model: model,
                 job: job,
-                position: (sections.queued.firstIndex { $0.id == id } ?? 0) + 1,
+                position: model.pendingTransferBatches.count + (sections.queued.firstIndex { $0.id == id } ?? 0) + 1,
                 runningTitle: sections.running.first?.title
             )
         } else if let id, let entry = sections.all.first(where: { $0.id == id }) {
@@ -370,11 +370,26 @@ private struct JobsSidebar: View {
                                     .onTapGesture { selection = batch.id }
                                     .id(Self.rowID(batch.id, active: false))
                             }
-                            ForEach(sections.queued) { entry in
-                                row(entry, live: model.jobs.first { $0.id == entry.id }, active: true)
+                            ForEach(Array(sections.queued.enumerated()), id: \.element.id) { index, entry in
+                                row(
+                                    entry,
+                                    live: model.jobs.first { $0.id == entry.id },
+                                    active: true,
+                                    queueLine: Self.queuedRowLine(
+                                        position: model.pendingTransferBatches.count + index + 1,
+                                        runningTitle: sections.running.first?.title
+                                    ),
+                                    onCancel: { model.cancelQueuedFileJob(id: entry.id) }
+                                )
                             }
                         } header: {
                             header(model.isBusy ? "Queued · starts after the current job" : "Queued")
+                        } footer: {
+                            Text("One job runs at a time. Card copies go first, then the rest in the order you started them. Each starts on its own when the one before it finishes.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 8)
                         }
                     }
                     ForEach(sections.days) { day in
@@ -446,8 +461,21 @@ private struct JobsSidebar: View {
         active ? "active-\(id.uuidString)" : id.uuidString
     }
 
-    private func row(_ entry: JobListEntry, live: JobSnapshot?, active: Bool = false) -> some View {
-        JobListRow(entry: entry, live: live)
+    /// A queued row's second line: its place and what it waits for.
+    static func queuedRowLine(position: Int, runningTitle: String?) -> String {
+        let place = position == 1 ? "Next" : "#\(position) in line"
+        guard let runningTitle else { return "\(place) · starts in a moment" }
+        return "\(place) · starts after “\(runningTitle)”"
+    }
+
+    private func row(
+        _ entry: JobListEntry,
+        live: JobSnapshot?,
+        active: Bool = false,
+        queueLine: String? = nil,
+        onCancel: (() -> Void)? = nil
+    ) -> some View {
+        JobListRow(entry: entry, live: live, queueLine: queueLine, onCancel: onCancel)
             .background(highlight(for: entry.id))
             .contentShape(Rectangle())
             .onTapGesture { selection = entry.id }
@@ -577,6 +605,10 @@ struct JobListRow: View {
     let entry: JobListEntry
     /// The session's job, for a running row's progress and current step.
     let live: JobSnapshot?
+    /// A queued row's place in line ("Next · starts after …").
+    var queueLine: String? = nil
+    /// Takes a queued job off the queue, from the row itself.
+    var onCancel: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -601,9 +633,21 @@ struct JobListRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 case .queued:
-                    Text("Waiting to start")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(queueLine ?? "Waiting to start")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        if let onCancel {
+                            Button("Cancel", systemImage: "xmark.circle.fill", action: onCancel)
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .help("Take this job off the queue. It has not started, so nothing changes.")
+                        }
+                    }
                 case .ended(let outcome):
                     HStack(spacing: 5) {
                         if outcome != .succeeded || entry.display?.tone == .warning, let display = entry.display {

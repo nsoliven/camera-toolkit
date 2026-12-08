@@ -227,6 +227,7 @@ struct EventBoardView: View {
             badge: { workspace.badge(for: $0, in: eventID) },
             orientationForFile: { workspace.savedTurns(for: $0) },
             gradeForStack: { workspace.grading.tileMark(for: $0) },
+            renderStateForStack: { workspace.grading.renderState(for: $0) },
             immichStackedForStack: { stack, assignedEventID in workspace.isStackedInImmich(stack, eventID: assignedEventID ?? eventID) },
             onOpen: { stack, frame in
                 workspace.focus(stackID: stack.id)

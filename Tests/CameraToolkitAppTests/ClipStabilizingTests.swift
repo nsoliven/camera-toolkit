@@ -425,9 +425,21 @@ final class ClipStabilizingTests: XCTestCase {
             }
             let job = try XCTUnwrap(model.jobs.first { $0.action == .gradeRender && $0.state == .queued }, "\(model.statusMessage) \(model.jobs.map { "\($0.action) \($0.state)" })")
             XCTAssertTrue(job.detail.contains("1 stabilized first"), job.detail)
+            let stack = OrganizeStack(items: [item])
+            XCTAssertEqual(grading.renderState(for: stack), .queued, "the tile says the clip is waiting")
+            XCTAssertEqual(model.waitingJobCount, 1)
             model.cancelQueuedFileJob(id: job.id)
+            XCTAssertNil(grading.renderState(for: stack), "cancelled: the tile mark goes away")
             model.isBusy = false
         }
+    }
+
+    func testQueueNoticeNamesThePlaceAndWhatItWaitsFor() {
+        XCTAssertEqual(
+            DashboardModel.queueNoticeText(note: "Stabilize 2 clips.", position: 1, running: "Straight to NAS: Syncing A.MP4"),
+            "Queued, next: Stabilize 2 clips. — starts after “Straight to NAS: Syncing A.MP4”. See Jobs."
+        )
+        XCTAssertTrue(DashboardModel.queueNoticeText(note: "x.", position: 3, running: nil).hasPrefix("Queued #3: x."))
     }
 
     /// One assigned S-Log3 clip on the drive, with render before Sync on;
