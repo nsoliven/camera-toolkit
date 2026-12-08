@@ -68,10 +68,10 @@ extension ClipStabilizing {
     /// Fills the sheet's choice for these clips (file key, file): probes
     /// them, counts, and starts the toggle where the clips already are.
     func fillBlanketChoice(_ model: BlanketGradeModel, clips: [(key: String, url: URL)]) async {
-        let todo = clips.filter { motion[$0.key] == nil }
+        let todo = clips.filter { Self.needsProbe(motion[$0.key]) }
         if !todo.isEmpty {
             let answers = await Task.detached(priority: .userInitiated) {
-                todo.map { ($0.key, MotionDataProbe.probe($0.url)) }
+                zip(todo.map(\.key), MotionDataProbe.probe(todo.map(\.url)))
             }.value
             for (key, answer) in answers { setMotion(answer, forKey: key) }
         }
