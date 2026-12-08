@@ -712,9 +712,9 @@ final class MoveAuditTests: XCTestCase {
         return (library, location, photo)
     }
 
-    /// Apply refused because another job holds the gate: nothing moved, the
-    /// plan is still there to Apply again, and the click left a log line.
-    func testApplyWhileAJobRunsKeepsThePlanAndMovesNothing() async throws {
+    /// Apply confirmed while another job holds the gate: the moves wait in
+    /// Jobs as a queued row (nothing moves yet), then run once the gate frees.
+    func testApplyWhileAJobRunsQueuesTheMovesBehindIt() async throws {
         let (library, location, photo) = try await cardLibrary()
         defer { library.tearDown() }
         let workspace = library.workspace
@@ -723,20 +723,46 @@ final class MoveAuditTests: XCTestCase {
         workspace.prepareApply(sourceLocationID: location.id)
         try await library.waitUntil("the plan never appeared") { workspace.pendingApplyPlan != nil }
         let plan = try XCTUnwrap(workspace.pendingApplyPlan)
-        XCTAssertGreaterThan(plan.moveCount + plan.copyCount, 0)
+        XCTAssertGreaterThan(plan.moveCount, 0)
 
         library.model.isStorageBenchmarkRunning = true
         workspace.performApply(plan)
-        XCTAssertNotNil(workspace.pendingApplyPlan, "the plan stays open")
-        XCTAssertTrue(library.exists(photo.path))
-        XCTAssertTrue(library.model.statusMessage.contains("nothing was moved"), library.model.statusMessage)
-        XCTAssertEqual(library.model.activityLog.first?.state, .failed)
+        XCTAssertNil(workspace.pendingApplyPlan, "the plan was confirmed")
+        XCTAssertTrue(library.exists(photo.path), "nothing moves while the other job runs")
+        XCTAssertEqual(library.model.queuedFileJobs.count, 1)
+        XCTAssertEqual(library.model.jobs.first { $0.state == .queued }?.action, .organize)
 
         library.model.isStorageBenchmarkRunning = false
-        workspace.performApply(plan)
+        library.model.startNextQueuedFileJobIfPossible()
         try await library.settle()
         XCTAssertFalse(library.exists(photo.path))
         XCTAssertTrue(library.exists(library.folder("a").appendingPathComponent("DSC00001.ARW").path))
+    }
+
+    /// A queued Apply whose files were re-sorted while it waited does not
+    /// start: it would move them into the event they were taken out of.
+    func testQueuedApplySkipsWhenItsFilesWereResortedWhileWaiting() async throws {
+        let (library, location, photo) = try await cardLibrary()
+        defer { library.tearDown() }
+        let workspace = library.workspace
+        let result = try XCTUnwrap(workspace.sources[location.id]?.result)
+        let stacks = Set(result.stacks.map(\.id))
+        workspace.assign(stackIDs: stacks, from: location.id, to: library.id("a"))
+        workspace.prepareApply(sourceLocationID: location.id)
+        try await library.waitUntil("the plan never appeared") { workspace.pendingApplyPlan != nil }
+        let plan = try XCTUnwrap(workspace.pendingApplyPlan)
+
+        library.model.isStorageBenchmarkRunning = true
+        workspace.performApply(plan)
+        XCTAssertEqual(library.model.queuedFileJobs.count, 1)
+        workspace.assign(stackIDs: stacks, from: location.id, to: library.id("b"))
+
+        library.model.isStorageBenchmarkRunning = false
+        library.model.startNextQueuedFileJobIfPossible()
+        try await library.settle()
+        XCTAssertTrue(library.exists(photo.path), "nothing moved")
+        XCTAssertFalse(library.exists(library.folder("a").appendingPathComponent("DSC00001.ARW").path))
+        XCTAssertTrue(library.model.jobs.contains { $0.state == .cancelled && $0.note.contains("re-sorted") })
     }
 
     /// Sort, Apply, then undo the sort: the file already sits in the event's

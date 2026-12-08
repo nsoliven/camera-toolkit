@@ -177,6 +177,43 @@ final class ClipGrading {
         return resolver.recipe(explicit: explicit, detected: detectedProfile, range: range)
     }
 
+    /// Clips waiting for, or in, a render or stabilize job, by file key.
+    @ObservationIgnored private var renderStates: [String: ClipRenderState] = [:]
+
+    /// "Queued" or "Rendering" on a tile: the furthest along of its clips.
+    func renderState(for stack: OrganizeStack) -> ClipRenderState? {
+        var best: ClipRenderState?
+        for item in stack.items {
+            let key = Self.fileKey(item.primary)
+            facts.track(key)
+            switch renderStates[key] {
+            case .rendering: return .rendering
+            case .queued: best = .queued
+            case nil: break
+            }
+        }
+        return best
+    }
+
+    /// Marks (or, with nil, clears) the clips of one render job.
+    func setRenderState(_ state: ClipRenderState?, keys: [String]) {
+        for key in keys where renderStates[key] != state {
+            renderStates[key] = state
+            facts.touch(key)
+        }
+    }
+
+    /// Drives the tile marks through a queued job's life: queued now,
+    /// rendering once it starts, cleared when it settles, is cancelled, or
+    /// never starts.
+    func trackRenderJob(keys: [String]) -> RenderJobMarks {
+        setRenderState(.queued, keys: keys)
+        return RenderJobMarks(
+            started: { [weak self] in self?.setRenderState(.rendering, keys: keys) },
+            ended: { [weak self] in self?.setRenderState(nil, keys: keys) }
+        )
+    }
+
     func tileMark(for stack: OrganizeStack) -> TileGradeMark? {
         let item = stack.coverItem
         guard Self.isGradable(item) else { return nil }
@@ -445,4 +482,16 @@ final class ClipGrading {
     func availableLooks(for profile: LogProfile?) -> [GradeLook] {
         [.none] + BuiltInLook.allCases.map { .builtIn($0) } + luts.filter { $0.role == .look }.map { .lut($0.id) }
     }
+}
+
+/// Where a clip is in the render queue, for its tile.
+enum ClipRenderState: Equatable, Sendable {
+    case queued
+    case rendering
+}
+
+/// A render job's two tile-mark moments (`ClipGrading.trackRenderJob`).
+struct RenderJobMarks {
+    let started: @MainActor () -> Void
+    let ended: @MainActor () -> Void
 }

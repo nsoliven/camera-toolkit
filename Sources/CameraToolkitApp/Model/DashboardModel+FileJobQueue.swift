@@ -11,6 +11,9 @@ struct QueuedFileJob {
     /// closed with `skippedNote`.
     let start: @MainActor (UUID) -> Void
     let skippedNote: String
+    /// Told when the job leaves the queue without running: cancelled, or it
+    /// decided there was nothing to do.
+    var onDropped: (@MainActor () -> Void)? = nil
 }
 
 extension DashboardModel {
@@ -25,6 +28,7 @@ extension DashboardModel {
         queuedNote: String,
         detail: String,
         skippedNote: String = "Did not start: nothing was left to do. Nothing changed.",
+        onDropped: (@MainActor () -> Void)? = nil,
         start: @escaping @MainActor (UUID) -> Void
     ) -> UUID {
         let id = UUID()
@@ -32,9 +36,14 @@ extension DashboardModel {
         // "the first running or queued job" still finds the running one.
         let position = jobs.firstIndex { $0.state != .running && $0.state != .queued } ?? jobs.endIndex
         jobs.insert(JobSnapshot(id: id, action: action, state: .queued, note: queuedNote, detail: detail), at: position)
-        queuedFileJobs.append(QueuedFileJob(id: id, action: action, start: start, skippedNote: skippedNote))
+        queuedFileJobs.append(QueuedFileJob(id: id, action: action, start: start, skippedNote: skippedNote, onDropped: onDropped))
         if isBusy || isStorageBenchmarkRunning {
             statusMessage = "Queued: \(queuedNote) It starts when the running job finishes."
+            showQueueNotice(Self.queueNoticeText(
+                note: queuedNote,
+                position: waitingJobCount,
+                running: jobs.first { $0.state == .running }?.note
+            ))
         }
         startNextQueuedFileJobIfPossible()
         return id
@@ -61,14 +70,32 @@ extension DashboardModel {
                 jobs[index].state = .cancelled
                 jobs[index].note = next.skippedNote
                 jobs[index].finishedAt = Date()
+                next.onDropped?()
             }
+        }
+    }
+
+    /// The status-line note for a job that just joined the queue.
+    nonisolated static func queueNoticeText(note: String, position: Int, running: String?) -> String {
+        let place = position <= 1 ? "Queued, next" : "Queued #\(position)"
+        let after = running.map { " — starts after “\($0)”" } ?? " — starts when the running job finishes"
+        return "\(place): \(note)\(after). See Jobs."
+    }
+
+    /// Shows `text` on the status line for a few seconds.
+    func showQueueNotice(_ text: String) {
+        queueNotice = text
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.queueNotice == text { self?.queueNotice = nil }
         }
     }
 
     /// Removes a job that has not started yet. Nothing ran.
     func cancelQueuedFileJob(id: UUID) {
         guard let position = queuedFileJobs.firstIndex(where: { $0.id == id }) else { return }
-        queuedFileJobs.remove(at: position)
+        let dropped = queuedFileJobs.remove(at: position)
+        dropped.onDropped?()
         if let index = jobs.firstIndex(where: { $0.id == id && $0.state == .queued }) {
             jobs[index].state = .cancelled
             jobs[index].note = "Cancelled before it started. Nothing changed."

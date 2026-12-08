@@ -324,8 +324,18 @@ final class DashboardModel {
     var sourceCleanupMessage: String?
     var sourceCleanupError: String?
     var activeJob: JobSnapshot? {
-        jobs.first { $0.state == .running || $0.state == .queued }
+        jobs.first { $0.state == .running } ?? jobs.first { $0.state == .queued }
     }
+
+    /// Jobs waiting their turn behind the running one: queued file jobs
+    /// (renders, Apply, NAS copies…) and saved card copies.
+    var waitingJobCount: Int {
+        jobs.count { $0.state == .queued } + pendingTransferBatches.count
+    }
+
+    /// "Queued #2: … starts after …" for a few seconds after a job joins the
+    /// queue behind a running one, so the press visibly did something.
+    var queueNotice: String?
     var sourceCleanupJob: JobSnapshot? {
         jobs.first { $0.action == .freeUp }
     }

@@ -18,7 +18,9 @@ extension ClipGrading {
     /// Which `Edited` folder a clip's copy goes to: the drive's when the
     /// clip is in the event's folder on the drive, the NAS's when it is in
     /// the NAS folder (so the copy is written there at its final name), the
-    /// drive's for a clip still on a card. Nil when that place is away.
+    /// drive's for a clip still on a card — or, with the event's drive away,
+    /// the NAS's (the same place Apply copies the clip to when the drive is
+    /// away). Nil when neither is there.
     func editedRoot(for item: OrganizeItem, event: SavedCameraEvent) -> URL? {
         let locations = workspace.locations
         let policy = workspace.resolvedPolicy(for: event)
@@ -28,8 +30,14 @@ extension ClipGrading {
         if path.hasPrefix(driveEvent + "/") { return locations.editedRoot(for: event, policy: policy) }
         if path.hasPrefix(nasEvent + "/") { return locations.nasEditedRoot(for: event) }
         let driveRoot = locations.driveRoot(for: policy)
-        guard VolumeInfo.isAvailable(driveRoot) else { return nil }
-        return locations.editedRoot(for: event, policy: policy)
+        if VolumeInfo.isAvailable(driveRoot) { return locations.editedRoot(for: event, policy: policy) }
+        if NASDirectApply.isNASUsable(locations) { return locations.nasEditedRoot(for: event) }
+        return nil
+    }
+
+    /// Why a clip has no `Edited` folder to go to: both places are away.
+    static func noEditedFolderReason(_ item: OrganizeItem, event: SavedCameraEvent) -> String {
+        "\(item.primary.name): the drive for \(event.name) isn't connected, and neither is the NAS — connect one of them so the copy has an Edited folder to go to."
     }
 
     func renderPlan(for stacks: [OrganizeStack], boardEventID: UUID?) -> RenderPlan {
@@ -53,7 +61,7 @@ extension ClipGrading {
                     continue
                 }
                 guard let edited = editedRoot(for: item, event: event) else {
-                    plan.refusals.append("\(item.primary.name): the drive for \(event.name) isn't connected.")
+                    plan.refusals.append(Self.noEditedFolderReason(item, event: event))
                     continue
                 }
                 plan.eventIDs.insert(event.id)
@@ -398,22 +406,28 @@ extension ClipGrading {
         let locations = workspace.locations
         let catalogURL = model.catalogURLForImmich
         let placed = Self.placedForRecording(requests, events: plan.eventBySourceKey, locations: locations)
+        let marks = trackRenderJob(keys: requests.map(\.sourceKey))
         model.enqueueFileJob(
             action: .gradeRender,
             queuedNote: "\(title).",
             detail: detail,
-            skippedNote: "Did not start: nothing to render. Nothing changed."
+            skippedNote: "Did not start: nothing to render. Nothing changed.",
+            onDropped: marks.ended
         ) { [weak self] (jobID: UUID) in
             guard let self else { return }
             let stop = RenderStopFlag()
             model.registerStop(jobID: jobID) { stop.stop() }
             let model = self.model
-            model.runBackgroundJob(
+            marks.started()
+            let started = model.runBackgroundJob(
                 action: .gradeRender,
                 runningNote: "\(title)…",
                 logTitle: title,
                 logDetail: detail,
-                onSettled: { @MainActor in model.unregisterStop(jobID: jobID) },
+                onSettled: { @MainActor in
+                    model.unregisterStop(jobID: jobID)
+                    marks.ended()
+                },
                 jobID: jobID,
                 operation: { progress in
                     let outcome = try Self.runRender(requests, renderer: renderer, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
@@ -430,6 +444,7 @@ extension ClipGrading {
                     return summary
                 }
             )
+            if started == nil { marks.ended() }
         }
     }
 

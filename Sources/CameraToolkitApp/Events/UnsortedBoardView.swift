@@ -82,7 +82,6 @@ struct UnsortedBoardView: View {
                             if let result, workspace.sortedFiles(in: result).files > 0 {
                                 Button("Apply…") { workspace.prepareApply(sourceLocationID: location.id) }
                                     .buttonStyle(.borderedProminent)
-                                    .disabled(model.isBusy)
                             }
                         }
                         .frame(maxHeight: .infinity)
@@ -346,9 +345,9 @@ struct UnsortedBoardView: View {
                     workspace.prepareApply(sourceLocationID: location.id)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(sorted.files == 0 || model.isBusy)
+                .disabled(sorted.files == 0)
                 .help(sorted.files > 0
-                    ? "\(sorted.files) sorted file\(sorted.files == 1 ? "" : "s") (\(sorted.bytes.formattedBytes)) still in \(location.name). Review the plan — nothing moves until you confirm it."
+                    ? "\(sorted.files) sorted file\(sorted.files == 1 ? "" : "s") (\(sorted.bytes.formattedBytes)) still in \(location.name). Review the plan — nothing moves until you confirm it.\(model.isBusy ? " A job is running, so the moves wait in Jobs until it finishes." : "")"
                     : "Sort items into events first — Apply moves sorted files into their event folders")
                 .guideHighlight(.applyButton, in: workspace)
             }
@@ -373,6 +372,7 @@ struct UnsortedBoardView: View {
             badge: { _ in nil },
             orientationForFile: { workspace.savedTurns(for: $0) },
             gradeForStack: { workspace.grading.tileMark(for: $0) },
+            renderStateForStack: { workspace.grading.renderState(for: $0) },
             onOpen: { stack, frame in
                 workspace.focus(stackID: stack.id)
                 previewFrameIndex = frame
@@ -756,7 +756,6 @@ private struct UnsortedApplyBanner: View {
                     }
                 }
                 .controlSize(.small)
-                .disabled(model.isBusy)
                 .help(help)
                 .fixedSize()
             }

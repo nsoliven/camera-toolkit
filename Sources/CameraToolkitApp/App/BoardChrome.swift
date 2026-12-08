@@ -332,8 +332,9 @@ private struct BoardStatusLine: View {
                 ProgressView(value: job.progress)
                     .controlSize(.small)
                     .frame(width: 120)
-                Text(job.note)
+                Text(model.queueNotice ?? job.note)
                     .truncationMode(.middle)
+                JobsWaitingChip(model: model)
             } else if let loadingNote = loadingNote() {
                 ProgressView()
                     .controlSize(.small)
@@ -502,4 +503,27 @@ struct AdaptiveBar<Content: View>: View {
 final class RememberedTiers {
     static let shared = RememberedTiers()
     var tiers: [String: Int] = [:]
+}
+
+/// "3 waiting" beside the running job on the status line: the jobs queued
+/// behind it (renders, Apply, NAS copies, card copies). Opens Jobs, where
+/// each one shows its place in line and can be cancelled.
+struct JobsWaitingChip: View {
+    let model: DashboardModel
+
+    var body: some View {
+        let count = model.waitingJobCount
+        if count > 0 {
+            Button {
+                TransferQueueWindowController.shared.show(model: model)
+            } label: {
+                Label("\(count) waiting", systemImage: "clock")
+                    .font(.caption.monospacedDigit())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .help("\(count) job\(count == 1 ? "" : "s") queued behind the running one. Jobs run one at a time and start on their own — click to see the order or cancel one.")
+        }
+    }
 }

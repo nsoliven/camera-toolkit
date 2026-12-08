@@ -262,7 +262,7 @@ final class ClipStabilizing {
                 continue
             }
             guard let edited = grading.editedRoot(for: item, event: event) else {
-                plan.refusals.append("\(item.primary.name): the drive for \(event.name) isn't connected.")
+                plan.refusals.append(ClipGrading.noEditedFolderReason(item, event: event))
                 continue
             }
             let output = StabilizedRenderNaming.outputFolder(editedRoot: edited)
@@ -317,22 +317,28 @@ final class ClipStabilizing {
         let eventIDs = plan.eventIDs
         let title = "Stabilize \(count) clip\(count == 1 ? "" : "s")"
         let detail = "Stabilized ProRes copies into Edited/\(StabilizedRenderNaming.folderName), made with Gyroflow from each clip's motion data. Originals are only read."
+        let marks = grading.trackRenderJob(keys: requests.map(\.sourceKey))
         model.enqueueFileJob(
             action: .stabilize,
             queuedNote: "\(title).",
             detail: detail,
-            skippedNote: "Did not start: nothing to stabilize. Nothing changed."
+            skippedNote: "Did not start: nothing to stabilize. Nothing changed.",
+            onDropped: marks.ended
         ) { [weak self] (jobID: UUID) in
             guard let self else { return }
             let stop = RenderStopFlag()
             model.registerStop(jobID: jobID) { stop.stop() }
             let model = self.model
-            model.runBackgroundJob(
+            marks.started()
+            let started = model.runBackgroundJob(
                 action: .stabilize,
                 runningNote: "\(title)…",
                 logTitle: title,
                 logDetail: detail,
-                onSettled: { @MainActor in model.unregisterStop(jobID: jobID) },
+                onSettled: { @MainActor in
+                    model.unregisterStop(jobID: jobID)
+                    marks.ended()
+                },
                 jobID: jobID,
                 operation: { progress in
                     try Self.runStabilize(requests, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
@@ -342,6 +348,7 @@ final class ClipStabilizing {
                     return Self.summary(outcome, refusals: refusals)
                 }
             )
+            if started == nil { marks.ended() }
         }
     }
 
