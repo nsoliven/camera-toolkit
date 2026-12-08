@@ -118,7 +118,6 @@ extension ClipGrading {
         let ask = ImmichSendGradeAsk(eventIDs: eventIDs, stage: .checking("Looking for log clips without a Rec.709 copy…"))
         immichSendAsk = ask
         let inputs = sendPlanInputs(eventIDs)
-        let readsNAS = NASDirectApply.isNASUsable(workspace.locations)
         let renderer = self.renderer
         let locations = workspace.locations
         let catalogURL = model.catalogURLForImmich
@@ -130,7 +129,9 @@ extension ClipGrading {
             await stabilizing.ensureAvailability(forKeys: plannedKeys)
             let stabilization = stabilizing.renderStabilizationMap()
             let found = await Task.detached(priority: .userInitiated) {
-                Self.planImmichSend(inputs, readsNAS: readsNAS, renderer: renderer, stabilization: stabilization, progress: { done, total in
+                // Looked at here, off the main thread: the NAS can be slow.
+                let readsNAS = NASDirectApply.isNASUsable(locations)
+                return Self.planImmichSend(inputs, readsNAS: readsNAS, renderer: renderer, stabilization: stabilization, progress: { done, total in
                     Task { @MainActor in
                         if case .checking = ask.stage, total > 0 {
                             ask.stage = .checking("Checking which clips already have a Rec.709 copy: \(done) of \(total)…")

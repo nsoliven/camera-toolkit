@@ -167,7 +167,16 @@ extension ClipStabilizing {
         }
         preview?.stop.stop()
         let source = item.primary.url
-        let duration = Stabilizer.duration(of: source)
+        // Reading the clip's length opens the file — on the NAS that can
+        // take a while, so it is read off the main thread first.
+        Task { @MainActor [weak self] in
+            let duration = await Task.detached(priority: .userInitiated) { Stabilizer.duration(of: source) }.value
+            self?.startPreview(for: item, at: time, duration: duration, settings: settings, stabilizer: stabilizer)
+        }
+    }
+
+    private func startPreview(for item: OrganizeItem, at time: Double, duration: Double?, settings: StabilizationSettings, stabilizer: Stabilizer) {
+        let source = item.primary.url
         let range = Self.previewRange(around: time, duration: duration)
         let recipe = grading.recipe(for: item)
         let preview = StabilizePreviewModel(itemID: item.id, source: source, name: item.primary.name, range: range, recipe: recipe.flatMap { $0.isIdentity ? nil : $0 })

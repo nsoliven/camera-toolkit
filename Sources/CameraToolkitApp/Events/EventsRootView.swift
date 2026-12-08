@@ -1137,7 +1137,7 @@ private struct UnsortedSidebarMenu: View {
             .help(workspace.faceScanBlocker(for: location)
                 ?? "Detect and match faces on a sample of each burst — not every frame. Writes only to the catalog — media is read, never touched.")
         Button("Reveal in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: DashboardModel.expandedPath(location.path))])
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: DashboardModel.expandedPath(location.path), isDirectory: true)])
         }
         Divider()
         Button("Remove from Unsorted List") { workspace.removeUnsortedFolder(location.id) }

@@ -10,9 +10,36 @@ public enum VolumeInfo {
             .appendingPathComponent(components[2], isDirectory: true)
     }
 
-    public static func mountedVolumePaths(fileManager: FileManager = .default) -> Set<String> {
-        Set((fileManager.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? [])
-            .map { $0.standardizedFileURL.path })
+    /// Every mount point, from the kernel's mount table. Never touches a
+    /// mounted filesystem: `getfsstat(MNT_NOWAIT)` returns the cached table,
+    /// so a slow or hung network share cannot stall the caller — it is
+    /// asked from the main actor (app activation, render planning).
+    /// `FileManager.mountedVolumeURLs` plus `standardizedFileURL` used to
+    /// `stat` every mount point, which froze the whole app while the NAS
+    /// was slow to answer.
+    public static func mountedVolumePaths(fileManager _: FileManager = .default) -> Set<String> {
+        mountPoints()
+    }
+
+    static func mountPoints() -> Set<String> {
+        let count = getfsstat(nil, 0, MNT_NOWAIT)
+        guard count > 0 else { return [] }
+        // Room for a few mounts appearing between the two calls.
+        let capacity = Int(count) + 8
+        let buffer = UnsafeMutablePointer<statfs>.allocate(capacity: capacity)
+        defer { buffer.deallocate() }
+        let filled = getfsstat(buffer, Int32(capacity * MemoryLayout<statfs>.stride), MNT_NOWAIT)
+        guard filled > 0 else { return [] }
+        var result = Set<String>()
+        for index in 0..<Int(filled) {
+            let path = withUnsafePointer(to: &buffer[index].f_mntonname) { pointer in
+                pointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            // Taken as the kernel wrote it: `standardizingPath` and
+            // `standardizedFileURL` can check the disk.
+            result.insert(path)
+        }
+        return result
     }
 
     /// False only when the path lives under an unmounted `/Volumes/<name>`.
@@ -343,7 +370,9 @@ public struct EventStorageLocations: Sendable {
     /// does). Nil for a path under neither root or one that is not
     /// lexically clean.
     public func mirrorRelativePath(forDrivePath path: String) -> String? {
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        // `isDirectory:` given, so building the URL never stats the path
+        // (a NAS path here would otherwise cost a network round trip).
+        let standardized = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
         // The longer root first, in case one drive root nests inside the other.
         for root in [bufferRoot.path, privateStagingRoot.path].sorted(by: { $0.count > $1.count })
             where standardized.hasPrefix(root + "/") {
@@ -373,12 +402,13 @@ public struct EventStorageLocations: Sendable {
     /// assignments on case-insensitive camera drives. On current macOS
     /// `standardizedFileURL` is lexical — it collapses `.`, `..`, and `//`
     /// without resolving symlinks — but `URL(fileURLWithPath:)` still
-    /// stats an existing path to guess directory-ness, so repeating it
-    /// per file is not free. Hot loops use `OrganizeFile.pathKey`, which
-    /// computes this once per file, or `joinedPathKey` under a
-    /// pre-standardized root.
+    /// stats an existing path to guess directory-ness unless `isDirectory:`
+    /// is given — so it is given here: the key is built from the string
+    /// alone and never waits on a slow NAS. (`.path` drops a trailing
+    /// slash either way, so the answer is the same.) Hot loops still use
+    /// `OrganizeFile.pathKey` or `joinedPathKey` to skip the URL work.
     public static func pathKey(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()
+        URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path.lowercased()
     }
 
     /// `relativePath` joins cleanly under a standardized root: no `//`, `.`,

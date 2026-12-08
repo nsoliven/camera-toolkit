@@ -763,7 +763,13 @@ private struct EventActionsMenu: View {
             // archived before the mirror layout.
             let mirror = workspace.locations.nasEventFolder(for: event)
             let legacy = workspace.locations.legacyArchiveEventFolder(for: event)
-            reveal(FileManager.default.fileExists(atPath: mirror.path) || !FileManager.default.fileExists(atPath: legacy.path) ? mirror : legacy)
+            // The NAS can be slow to answer: look off the main thread.
+            Task { @MainActor in
+                let chosen = await Task.detached(priority: .userInitiated) {
+                    FileManager.default.fileExists(atPath: mirror.path) || !FileManager.default.fileExists(atPath: legacy.path) ? mirror : legacy
+                }.value
+                reveal(chosen)
+            }
         }
         Divider()
         Button("Scan for Faces…") {
@@ -785,10 +791,15 @@ private struct EventActionsMenu: View {
     }
 
     private func reveal(_ url: URL) {
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } else {
-            model.statusMessage = "That folder does not exist yet: \(url.path)"
+        Task { @MainActor in
+            let exists = await Task.detached(priority: .userInitiated) {
+                FileManager.default.fileExists(atPath: url.path)
+            }.value
+            if exists {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                model.statusMessage = "That folder does not exist yet: \(url.path)"
+            }
         }
     }
 }

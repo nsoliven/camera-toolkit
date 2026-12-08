@@ -39,7 +39,8 @@ extension EventsWorkspace {
         // pressed: anything renamed or re-sorted while it waited is left out.
         model.flushConfigurationSave()
         let configuration = model.configuration
-        guard NASDirectApply.isNASUsable(locations) else {
+        // Mount table only here; the folder is checked inside the job.
+        guard NASEventDiscovery.nasRootIsMounted(locations) else {
             model.statusMessage = "The NAS is not connected, so nothing was copied. The originals stay where they are; Apply again once the NAS or the event's drive is back."
             return
         }
@@ -62,6 +63,9 @@ extension EventsWorkspace {
             onSettled: { nasPresence.refresh(.syncFinished, scope: events) },
             jobID: jobID,
             operation: { progress in
+                guard NASDirectApply.isNASUsable(locations) else {
+                    throw NASFolderMissing(path: locations.nasRoot.path)
+                }
                 progress(BackgroundJobUpdate(progress: 0.02, note: "Straight to NAS: running queued NAS renames first"))
                 let store = try? NASSyncStore(catalogURL: catalogURL)
                 let outcome = try NASDirectApply.run(
@@ -139,5 +143,14 @@ extension EventsWorkspace {
         } catch {
             return nil
         }
+    }
+}
+
+/// The NAS share is mounted but its library folder is not there (or not
+/// readable) when the job looked. Nothing was copied.
+struct NASFolderMissing: LocalizedError {
+    let path: String
+    var errorDescription: String? {
+        "The NAS folder \(path) could not be reached, so nothing was copied. The originals stay where they are; try again once the NAS answers."
     }
 }
