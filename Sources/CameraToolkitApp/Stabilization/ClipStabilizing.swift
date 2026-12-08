@@ -133,7 +133,7 @@ final class ClipStabilizing {
         let pairs = todo.map { (Self.fileKey($0), $0.primary.url) }
         Task { @MainActor [weak self] in
             let answers = await Task.detached(priority: .utility) {
-                pairs.map { ($0.0, MotionDataProbe.probe($0.1)) }
+                zip(pairs.map(\.0), MotionDataProbe.probe(pairs.map(\.1)))
             }.value
             guard let self else { return }
             for (key, answer) in answers {
@@ -144,14 +144,20 @@ final class ClipStabilizing {
     }
 
     /// Probes every clip not probed yet and returns once all are known.
+    /// A clip whose drive or NAS didn't answer last time is asked again.
     func ensureProbed(_ items: [OrganizeItem]) async {
-        let todo = items.filter { Self.isStabilizable($0) && motion[Self.fileKey($0)] == nil }
+        let todo = items.filter { Self.isStabilizable($0) && Self.needsProbe(motion[Self.fileKey($0)]) }
         guard !todo.isEmpty else { return }
         let pairs = todo.map { (Self.fileKey($0), $0.primary.url) }
         let answers = await Task.detached(priority: .userInitiated) {
-            pairs.map { ($0.0, MotionDataProbe.probe($0.1)) }
+            zip(pairs.map(\.0), MotionDataProbe.probe(pairs.map(\.1)))
         }.value
         for (key, answer) in answers { motion[key] = answer }
+    }
+
+    /// Unknown yet, or the last try timed out waiting on the drive or NAS.
+    static func needsProbe(_ answer: MotionDataAvailability?) -> Bool {
+        answer == nil || answer?.isNotAnswering == true
     }
 
     /// Records a probe answer (tests, and the blanket sheet's count).

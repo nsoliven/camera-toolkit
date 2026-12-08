@@ -388,7 +388,7 @@ struct StabilizeAllSheet: View {
         for item in stabilizable {
             switch stabilizing.motion[ClipStabilizing.fileKey(item)] {
             case .absent?: reasons["no motion data in the file", default: 0] += 1
-            case .unknown(let why)?: reasons[why.lowercased(), default: 0] += 1
+            case .unknown(let why)?: reasons[why.prefix(1).lowercased() + why.dropFirst(), default: 0] += 1
             case .present?, nil: break
             }
         }
@@ -419,6 +419,11 @@ struct StabilizeAllSheet: View {
                         }
                     }
                 }
+                if notAnswering > 0 {
+                    Button("Check Again") { Task { await count() } }
+                        .controlSize(.small)
+                        .help("Look for motion data again in the \(notAnswering) clip\(notAnswering == 1 ? "" : "s") whose drive or NAS didn’t answer")
+                }
             }
             if let problem = stabilizing.availability.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
@@ -444,9 +449,19 @@ struct StabilizeAllSheet: View {
         .frame(width: 520)
         .task {
             smoothing = stabilizing.lastSmoothing
-            await stabilizing.ensureProbed(stabilizable)
-            counted = true
+            await count()
         }
+    }
+
+    /// Clips whose drive or NAS didn't answer before the probe's deadline.
+    private var notAnswering: Int {
+        stabilizable.filter { stabilizing.motion[ClipStabilizing.fileKey($0)]?.isNotAnswering ?? false }.count
+    }
+
+    private func count() async {
+        counted = false
+        await stabilizing.ensureProbed(stabilizable)
+        counted = true
     }
 
     private func apply(render: Bool) {

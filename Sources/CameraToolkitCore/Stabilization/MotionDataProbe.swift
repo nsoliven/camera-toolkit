@@ -36,6 +36,12 @@ public enum MotionDataAvailability: Equatable, Sendable {
         return false
     }
 
+    /// The probe gave up waiting on the file's drive or NAS. Not a fact
+    /// about the clip: asking again later may find the motion data.
+    public var isNotAnswering: Bool {
+        self == .unknown(MotionDataProbe.notAnsweringReason)
+    }
+
     /// The panel's line when the toggle has to stay off.
     public var problem: String? {
         switch self {
@@ -60,6 +66,39 @@ public enum MotionDataProbe {
         "gpmd": .gopro,
         "camm": .camm,
     ]
+
+    /// Said when a clip's drive or NAS did not answer before the deadline.
+    public static let notAnsweringReason = "Its drive or NAS isn’t answering right now; try again in a moment"
+
+    /// Probes `urls` a few at a time and never waits past one deadline: a
+    /// stalled network share can block a read for minutes, and a sheet
+    /// must not spin that long. A clip still unread at the deadline is
+    /// `.unknown(notAnsweringReason)`; its read finishes (or not) on its
+    /// own thread and is thrown away.
+    public static func probe(
+        _ urls: [URL],
+        timeout: TimeInterval? = nil,
+        maxConcurrent: Int = 4,
+        probe: @escaping @Sendable (URL) -> MotionDataAvailability = { MotionDataProbe.probe($0) }
+    ) -> [MotionDataAvailability] {
+        guard !urls.isEmpty else { return [] }
+        let deadline = timeout ?? min(60, 10 + 0.5 * Double(urls.count))
+        let results = ProbeResults(count: urls.count)
+        let group = DispatchGroup()
+        let gate = DispatchSemaphore(value: max(1, maxConcurrent))
+        let queue = DispatchQueue(label: "MotionDataProbe", qos: .userInitiated, attributes: .concurrent)
+        for (index, url) in urls.enumerated() {
+            group.enter()
+            queue.async {
+                gate.wait()
+                defer { gate.signal(); group.leave() }
+                guard !results.isClosed else { return }
+                results.set(index, probe(url))
+            }
+        }
+        _ = group.wait(timeout: .now() + deadline)
+        return results.close().map { $0 ?? .unknown(notAnsweringReason) }
+    }
 
     public static func probe(_ url: URL) -> MotionDataAvailability {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
@@ -160,6 +199,26 @@ public enum MotionDataProbe {
             offset = next
         }
         return nil
+    }
+
+    /// Answers filled in by worker threads; frozen once the caller stops
+    /// waiting, so a late answer can't change what was returned.
+    private final class ProbeResults: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [MotionDataAvailability?]
+        private var closed = false
+
+        init(count: Int) { values = Array(repeating: nil, count: count) }
+
+        var isClosed: Bool { lock.withLock { closed } }
+
+        func set(_ index: Int, _ value: MotionDataAvailability) {
+            lock.withLock { if !closed { values[index] = value } }
+        }
+
+        func close() -> [MotionDataAvailability?] {
+            lock.withLock { closed = true; return values }
+        }
     }
 
     private static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
