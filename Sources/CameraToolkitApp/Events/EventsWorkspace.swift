@@ -5417,15 +5417,73 @@ final class EventsWorkspace {
     /// moves have landed (the job would refuse a Trash while it runs).
     private func performApply(_ plan: OrganizeApplyPlan, thenTrash trash: [ApplyCollision]) {
         let moves = plan.groups.flatMap(\.moves)
-        // The renames need the job gate. Refused here, the plan stays open to
-        // Apply again — it is not dropped, and no copy starts without them.
-        if !moves.isEmpty, model.isBusy || model.isStorageBenchmarkRunning {
-            refuseMove(plan.title, "Another file job is already running. Wait for it to finish, then Apply again — nothing was moved.")
-            return
-        }
         pendingApplyPlan = nil
-        runningApply = nil
         let copies = plan.groups.flatMap { group in group.copies.map { (group.event, $0) } }
+        let locations = self.locations
+
+        // The renames need the job gate. With another job running they wait
+        // in Jobs behind it, exactly as confirmed here.
+        if !moves.isEmpty {
+            queueApplyMoves(plan, fileCount: moves.count) { [weak self] jobID in
+                self?.runApplyMoves(plan, thenTrash: trash, jobID: jobID)
+            }
+        }
+        for (event, batch) in copies {
+            model.enqueueTransfer(
+                files: batch.files,
+                sourcePath: batch.sourceRoot,
+                destinationPath: batch.destinationRoot,
+                eventID: event.id,
+                eventName: locations.displayName(for: event),
+                deviceID: batch.deviceID
+            )
+        }
+        if moves.isEmpty && !copies.isEmpty {
+            model.statusMessage = "Copying \(plan.copyCount) file(s) with checksum verification. Originals stay on the card."
+                + (ApplyStatusWording.collisionNote(for: plan).map { " " + $0 } ?? "")
+        }
+        startNASDirectApply(plan)
+    }
+
+    /// Starts an Apply's drive renames now, or — with another job holding
+    /// the gate — queues them in Jobs behind it. When the queued job's turn
+    /// comes it first checks that nothing it would move was re-sorted or
+    /// un-sorted while it waited; if anything was, it does not start, and
+    /// says to Apply again (nothing moved).
+    private func queueApplyMoves(_ plan: OrganizeApplyPlan, fileCount: Int, start: @escaping @MainActor (UUID) -> Void) {
+        let sortedAt = applySortingFingerprint(plan)
+        let files = "\(fileCount) file\(fileCount == 1 ? "" : "s")"
+        model.enqueueFileJob(
+            action: .organize,
+            queuedNote: "Apply: move \(files) into their events (\(plan.title)).",
+            detail: "Waits for the running job. Then renames each file into its event's folder on the same drive, as the Apply plan showed. Nothing is replaced, and one Undo puts them back.",
+            skippedNote: "Did not start: some of these files were re-sorted while it waited. Nothing moved — press Apply again to see the new plan."
+        ) { [weak self] jobID in
+            guard let self, applySortingFingerprint(plan) == sortedAt else { return }
+            start(jobID)
+        }
+    }
+
+    /// Which event each file of the plan's moves is sorted into, by path.
+    private func applySortingFingerprint(_ plan: OrganizeApplyPlan) -> [String: UUID?] {
+        refreshIndexIfNeeded(tracking: false)
+        var result: [String: UUID?] = [:]
+        for group in plan.groups {
+            for move in group.moves {
+                let key = EventStorageLocations.pathKey(move.sourcePath)
+                result[key] = assignmentsByPathKey[key]?.eventID
+            }
+            for conflict in group.conflicts {
+                let key = EventStorageLocations.pathKey(conflict.move.sourcePath)
+                result[key] = assignmentsByPathKey[key]?.eventID
+            }
+        }
+        return result
+    }
+
+    private func runApplyMoves(_ plan: OrganizeApplyPlan, thenTrash trash: [ApplyCollision], jobID queuedID: UUID) {
+        let moves = plan.groups.flatMap(\.moves)
+        runningApply = nil
         let journalFolder = self.journalFolder
         let boundaries = plan.pruneBoundaries
         let title = plan.title
@@ -5439,6 +5497,7 @@ final class EventsWorkspace {
                 runningNote: "Moving \(moves.count) file(s) into their events",
                 logTitle: title,
                 logDetail: "Renamed files on the same drive. No file bytes were rewritten and nothing was replaced.",
+                jobID: queuedID,
                 operation: { progress in
                     let report = try DriveMoveService().apply(
                         moves,
@@ -5475,21 +5534,6 @@ final class EventsWorkspace {
                 runningApply = RunningApplyPlan(jobID: jobID, title: plan.title, groups: plan.groups)
             }
         }
-        for (event, batch) in copies {
-            model.enqueueTransfer(
-                files: batch.files,
-                sourcePath: batch.sourceRoot,
-                destinationPath: batch.destinationRoot,
-                eventID: event.id,
-                eventName: locations.displayName(for: event),
-                deviceID: batch.deviceID
-            )
-        }
-        if moves.isEmpty && !copies.isEmpty {
-            model.statusMessage = "Copying \(plan.copyCount) file(s) with checksum verification. Originals stay on the card."
-                + (ApplyStatusWording.collisionNote(for: plan).map { " " + $0 } ?? "")
-        }
-        startNASDirectApply(plan)
     }
 
     // MARK: - Apply collisions (identical copies and taken names)
@@ -5577,10 +5621,19 @@ final class EventsWorkspace {
             return
         }
         pendingApplyPlan = nil
-        guard !model.isBusy, !model.isStorageBenchmarkRunning else {
-            model.statusMessage = "Another file job is already running. Wait for it to finish, then try again."
-            return
+        let moves = plan.groups.flatMap(\.moves)
+        // Waits in Jobs behind a running job, like the plain Apply. Copies
+        // and NAS copies queue now, as they always did.
+        queueApplyMoves(plan, fileCount: moves.count + keep.count) { [weak self] jobID in
+            self?.runApplyKeepingBoth(plan, decisions: decisions, jobID: jobID)
         }
+        enqueueCopies(plan)
+        startNASDirectApply(plan)
+    }
+
+    private func runApplyKeepingBoth(_ plan: OrganizeApplyPlan, decisions: ApplyCollisionDecisions, jobID queuedID: UUID) {
+        let keep = decisions.keepBoth
+        let trash = decisions.trash
         runningApply = nil
         let moves = plan.groups.flatMap(\.moves)
         let journalFolder = self.journalFolder
@@ -5597,6 +5650,7 @@ final class EventsWorkspace {
             runningNote: "Moving \(moves.count + keep.count) file(s) into their events",
             logTitle: title,
             logDetail: "Renamed files on the same drive. Files whose name was taken moved in under a free “(N)” name. Nothing was replaced.",
+            jobID: queuedID,
             operation: { progress in
                 let outcome = try DriveMoveService().keepBoth(
                     keep,
@@ -5642,10 +5696,6 @@ final class EventsWorkspace {
         )
         if let jobID, !moves.isEmpty {
             runningApply = RunningApplyPlan(jobID: jobID, title: plan.title, groups: plan.groups)
-        }
-        if jobID != nil {
-            enqueueCopies(plan)
-            startNASDirectApply(plan)
         }
     }
 

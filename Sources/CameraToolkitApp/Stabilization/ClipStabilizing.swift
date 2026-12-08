@@ -262,7 +262,7 @@ final class ClipStabilizing {
                 continue
             }
             guard let edited = grading.editedRoot(for: item, event: event) else {
-                plan.refusals.append("\(item.primary.name): the drive for \(event.name) isn't connected.")
+                plan.refusals.append(ClipGrading.noEditedFolderReason(item, event: event))
                 continue
             }
             let output = StabilizedRenderNaming.outputFolder(editedRoot: edited)

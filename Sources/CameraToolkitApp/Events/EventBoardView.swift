@@ -918,7 +918,6 @@ struct EventStorageSlots {
                         title: policy == .buffer ? "Put \(event.name) on the Buffer" : "Move \(event.name) to Private staging"
                     )
                 }
-                .disabledWhileBusy(model)
             }
             if removable > 0 {
                 Button("Take Off Drive…") { workspace.requestRemoveFromDrive(event.id) }
@@ -955,7 +954,6 @@ struct EventStorageSlots {
                     )
                 }
                 .buttonStyle(.glass)
-                .disabledWhileBusy(model)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
