@@ -556,6 +556,9 @@ extension ClipGrading {
         estimatedBytes: (URL) -> Int64? = { GradedVideoExporter.estimatedBytes(of: $0) },
         stabilizedBytes: (URL) -> Int64? = { Stabilizer.estimatedBytes(of: $0) },
         frameRate: (URL) -> Double? = { GradedVideoExporter.nominalFrameRate(of: $0) },
+        intermediateFolder: (URL, Int64?) -> URL? = { output, bytes in
+            StabilizedGradeChain.intermediateFolder(outputFolder: output, intermediateBytes: bytes, margin: freeSpaceMargin)
+        },
         progress: @escaping @Sendable (BackgroundJobUpdate) -> Void
     ) throws -> RenderOutcome {
         let exporter = exporter ?? GradedVideoExporter(renderer: renderer)
@@ -600,7 +603,11 @@ extension ClipGrading {
             }
             // A stabilized render also holds its ProRes intermediate (several
             // GB a minute at UHD) beside the copy until the copy is made.
-            let intermediate = request.stabilization == nil ? nil : stabilizedBytes(request.source)
+            var intermediate = request.stabilization == nil ? nil : stabilizedBytes(request.source)
+            // On a network share, the intermediate goes to this Mac's disk
+            // when it fits there: then only the copy needs room at the share.
+            let localIntermediate = request.stabilization == nil ? nil : intermediateFolder(request.outputFolder, intermediate)
+            if localIntermediate != nil { intermediate = nil }
             let copy = estimatedBytes(request.source)
             if copy != nil || intermediate != nil, let free = availableBytes(request.outputFolder) {
                 let need = (copy ?? 0) + (intermediate ?? 0)
@@ -626,6 +633,7 @@ extension ClipGrading {
                     defer { stabilizedFrames = tally.endStep() }
                     chain = try StabilizedGradeChain.prepare(
                         request, stabilizer: stabilizer,
+                        intermediateFolder: localIntermediate,
                         rangeOf: { probedRange($0, renderer: renderer) },
                         progress: { step in
                             // A late Gyroflow line after the grade began is dropped.

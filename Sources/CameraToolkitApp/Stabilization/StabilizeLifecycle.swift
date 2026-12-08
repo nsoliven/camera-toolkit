@@ -14,10 +14,11 @@ enum StabilizeLifecycle {
 
     /// The folders a stabilizer partial can be in: each event's
     /// `Edited/Stabilized` and `Edited/Rec709` (intermediates), on the drive
-    /// and on the NAS, plus the preview cache.
+    /// and on the NAS, plus the preview cache and the local folder that
+    /// holds intermediates for copies made on the NAS.
     @MainActor
     static func partialFolders(workspace: EventsWorkspace) -> [URL] {
-        var folders: [URL] = [ClipStabilizing.previewFolder]
+        var folders: [URL] = [ClipStabilizing.previewFolder, StabilizedGradeChain.localIntermediateFolder]
         let locations = workspace.locations
         for event in workspace.model.configuration.savedEvents {
             let policy = workspace.resolvedPolicy(for: event)
