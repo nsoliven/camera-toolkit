@@ -7448,7 +7448,9 @@ final class EventsWorkspace {
     private func startNASSync(events: [SavedCameraEvent], title: String, refresh: [UUID], catchUp: Bool, reconcile: Bool, jobID: UUID? = nil) {
         let locations = self.locations
         // A live check: the user just asked, so the cached answer may be old.
-        guard VolumeInfo.isAvailable(locations.nasRoot), FileManager.default.fileExists(atPath: locations.nasRoot.path) else {
+        // The mount table only (memory): the folder itself is checked by the
+        // job, off the main thread, so a slow NAS never freezes the click.
+        guard VolumeInfo.isAvailable(locations.nasRoot) else {
             model.statusMessage = "The NAS is not connected (\(locations.nasRoot.path))."
                 + (nasShareURL == nil ? "" : " Use Connect to NAS… first.")
             return
@@ -7479,6 +7481,9 @@ final class EventsWorkspace {
             onSettled: { nasPresence.refresh(.syncFinished, scope: events) },
             jobID: jobID,
             operation: { progress in
+                guard FileManager.default.fileExists(atPath: nasRoot.path) else {
+                    throw NASFolderMissing(path: nasRoot.path)
+                }
                 progress(BackgroundJobUpdate(progress: 0.02, note: "Sync to NAS: renaming NAS copies of moved files"))
                 let store = try? NASSyncStore(catalogURL: catalogURL)
                 let follower = NASMoveFollower(store: store, remoteVerifier: options.remoteVerifier, queue: renameQueue)

@@ -661,7 +661,7 @@ private struct UnsortedActionsMenu: View {
             ?? "Detect and match faces on a sample of each burst — not every frame — plus single stills and, at MED and above, video frames. Writes only to the catalog — media is read, never touched.")
         Divider()
         Button("Reveal in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: DashboardModel.expandedPath(location.path))])
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: DashboardModel.expandedPath(location.path), isDirectory: true)])
         }
         Button(workspace.undoMenuTitle ?? "Undo") {
             workspace.undo()

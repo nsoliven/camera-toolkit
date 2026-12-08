@@ -370,7 +370,9 @@ public struct EventStorageLocations: Sendable {
     /// does). Nil for a path under neither root or one that is not
     /// lexically clean.
     public func mirrorRelativePath(forDrivePath path: String) -> String? {
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        // `isDirectory:` given, so building the URL never stats the path
+        // (a NAS path here would otherwise cost a network round trip).
+        let standardized = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path
         // The longer root first, in case one drive root nests inside the other.
         for root in [bufferRoot.path, privateStagingRoot.path].sorted(by: { $0.count > $1.count })
             where standardized.hasPrefix(root + "/") {
@@ -400,12 +402,13 @@ public struct EventStorageLocations: Sendable {
     /// assignments on case-insensitive camera drives. On current macOS
     /// `standardizedFileURL` is lexical — it collapses `.`, `..`, and `//`
     /// without resolving symlinks — but `URL(fileURLWithPath:)` still
-    /// stats an existing path to guess directory-ness, so repeating it
-    /// per file is not free. Hot loops use `OrganizeFile.pathKey`, which
-    /// computes this once per file, or `joinedPathKey` under a
-    /// pre-standardized root.
+    /// stats an existing path to guess directory-ness unless `isDirectory:`
+    /// is given — so it is given here: the key is built from the string
+    /// alone and never waits on a slow NAS. (`.path` drops a trailing
+    /// slash either way, so the answer is the same.) Hot loops still use
+    /// `OrganizeFile.pathKey` or `joinedPathKey` to skip the URL work.
     public static func pathKey(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()
+        URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path.lowercased()
     }
 
     /// `relativePath` joins cleanly under a standardized root: no `//`, `.`,
