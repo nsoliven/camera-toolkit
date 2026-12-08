@@ -2529,11 +2529,16 @@ final class EventsWorkspace {
         let locations = self.locations
         let members = scopeIDs(eventID).compactMap { self.event($0) } + [event]
         var folders: [URL] = []
+        let nasMounted = NASEventDiscovery.nasRootIsMounted(locations)
         for member in members {
             for policy in EventStoragePolicy.allCases {
                 let folder = locations.eventFolder(for: member, policy: policy)
                 if VolumeInfo.isAvailable(folder) { folders.append(folder) }
             }
+            // Renders of a NAS-only clip go to the NAS event's Edited/;
+            // without this its tile never shows them. Read off the main
+            // actor like the rest.
+            if nasMounted { folders.append(locations.nasEventFolder(for: member)) }
         }
         let candidates = stacks.flatMap(\.items).map { item in
             EditTagCandidate(

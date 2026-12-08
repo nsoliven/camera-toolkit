@@ -180,7 +180,8 @@ final class ClipGrading {
     /// Clips waiting for, or in, a render or stabilize job, by file key.
     @ObservationIgnored private var renderStates: [String: ClipRenderState] = [:]
 
-    /// "Queued" or "Rendering" on a tile: the furthest along of its clips.
+    /// "Queued", "Rendering" or "Render failed" on a tile: rendering wins,
+    /// then queued, then the last failure among its clips.
     func renderState(for stack: OrganizeStack) -> ClipRenderState? {
         var best: ClipRenderState?
         for item in stack.items {
@@ -189,6 +190,8 @@ final class ClipGrading {
             switch renderStates[key] {
             case .rendering: return .rendering
             case .queued: best = .queued
+            case .failed(let why):
+                if best == nil { best = .failed(why) }
             case nil: break
             }
         }
@@ -205,12 +208,27 @@ final class ClipGrading {
 
     /// Drives the tile marks through a queued job's life: queued now,
     /// rendering once it starts, cleared when it settles, is cancelled, or
-    /// never starts.
+    /// never starts — except clips the job failed on, which keep a
+    /// "Render failed" mark (with the reason) until they are queued again.
     func trackRenderJob(keys: [String]) -> RenderJobMarks {
         setRenderState(.queued, keys: keys)
+        let failures = RenderFailureBox()
         return RenderJobMarks(
             started: { [weak self] in self?.setRenderState(.rendering, keys: keys) },
-            ended: { [weak self] in self?.setRenderState(nil, keys: keys) }
+            ended: { [weak self] in
+                guard let self else { return }
+                let failed = failures.values
+                for key in keys {
+                    if let why = failed[key] {
+                        setRenderState(.failed(why), keys: [key])
+                    } else if case .failed? = renderStates[key] {
+                        continue
+                    } else {
+                        setRenderState(nil, keys: [key])
+                    }
+                }
+            },
+            failures: failures
         )
     }
 
@@ -488,10 +506,59 @@ final class ClipGrading {
 enum ClipRenderState: Equatable, Sendable {
     case queued
     case rendering
+    /// Its last render made no copy; the reason, for the tile's tooltip.
+    case failed(String)
 }
 
-/// A render job's two tile-mark moments (`ClipGrading.trackRenderJob`).
+/// A render job's tile-mark moments (`ClipGrading.trackRenderJob`).
 struct RenderJobMarks {
     let started: @MainActor () -> Void
     let ended: @MainActor () -> Void
+    /// Filled by the job's worker with the clips it failed on.
+    let failures: RenderFailureBox
+}
+
+/// Which clips a render job failed on (file key → reason), written from
+/// the worker thread and read when the job settles.
+final class RenderFailureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failed: [String: String] = [:]
+
+    var values: [String: String] { lock.withLock { failed } }
+
+    func record(_ more: [String: String]) {
+        lock.withLock { failed.merge(more) { _, new in new } }
+    }
+
+    /// Matches a job's failure lines ("<file name>: <reason>", or a whole
+    /// job's "No … copy was made. <file name>: <reason>") to its clips.
+    func record(failures: [String], clips: [(key: String, name: String)]) {
+        var found: [String: String] = [:]
+        for clip in clips {
+            let marker = clip.name + ": "
+            guard let line = failures.first(where: { $0.contains(marker) }),
+                  let range = line.range(of: marker) else { continue }
+            found[clip.key] = String(line[range.upperBound...])
+        }
+        record(found)
+    }
+
+    /// Runs a job's work, noting the clips it failed on — per clip from the
+    /// outcome, or every named clip when the whole job throws.
+    func watching<T>(
+        clips: [(key: String, name: String)],
+        failures: (T) -> [String],
+        _ work: () throws -> T
+    ) throws -> T {
+        do {
+            let result = try work()
+            record(failures: failures(result), clips: clips)
+            return result
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            record(failures: [error.localizedDescription], clips: clips)
+            throw error
+        }
+    }
 }

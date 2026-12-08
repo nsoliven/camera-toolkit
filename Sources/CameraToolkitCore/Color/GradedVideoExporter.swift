@@ -580,7 +580,7 @@ public final class GradedVideoExporter: @unchecked Sendable {
         }
         if reader.status == .failed {
             writer.cancelWriting()
-            throw ToolkitError.commandFailed("Reading \(request.source.lastPathComponent) failed: \(reader.error?.localizedDescription ?? "unknown error").")
+            throw ToolkitError.commandFailed("Reading \(request.source.lastPathComponent) failed: \(Self.readFailureText(reader.error, source: request.source)).")
         }
         let finished = DispatchSemaphore(value: 0)
         writer.finishWriting { finished.signal() }
@@ -589,6 +589,23 @@ public final class GradedVideoExporter: @unchecked Sendable {
             throw ToolkitError.commandFailed("Writing the graded copy failed: \(writer.error?.localizedDescription ?? "unknown error").")
         }
         progress(Progress(fraction: 1, framesWritten: counter.frames, totalFrames: counter.frames, frameRate: frameRate))
+    }
+
+    /// AVFoundation's "The operation could not be completed" says nothing;
+    /// add its codes, and say so when the clip was being read over the
+    /// network, where a stalled share is the usual cause.
+    static func readFailureText(_ error: Error?, source: URL) -> String {
+        guard let error = error as NSError? else { return "unknown error" }
+        var text = error.localizedDescription.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        var codes = ["\(error.domain) \(error.code)"]
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            codes.append("\(underlying.domain) \(underlying.code)")
+        }
+        text += " (" + codes.joined(separator: "; ") + ")"
+        if (try? source.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false {
+            text += " — the clip is on a network share, which may have stopped answering mid-read"
+        }
+        return text
     }
 
     private struct LoadedSource: @unchecked Sendable {

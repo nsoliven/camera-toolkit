@@ -348,4 +348,60 @@ final class ClipGradingTests: XCTestCase {
         tally.endStep()
         XCTAssertNil(tally.telemetry(step: RenderFrameTally.grade, steps: steps, frame: 300, totalFrames: 300, videoFrameRate: 30, clip: 1, of: 1), "nothing counts between steps")
     }
+    // MARK: Failed renders on the tile
+
+    func testAFailedRenderLeavesARenderFailedMarkUntilQueuedAgain() async throws {
+        try await withSandbox { root, _, workspace in
+            let grading = try XCTUnwrap(workspace.grading)
+            let items = try makeItems(in: root, log: 2, flat: 0)
+            let keys = items.map { ClipGrading.fileKey($0.primary) }
+            let marks = grading.trackRenderJob(keys: keys)
+            marks.started()
+            let clips = items.map { (key: ClipGrading.fileKey($0.primary), name: $0.primary.name) }
+            let outcome = try marks.failures.watching(clips: clips, failures: { $0 }) {
+                ["\(items[1].primary.name): Reading \(items[1].primary.name) failed: stalled."]
+            }
+            XCTAssertEqual(outcome.count, 1)
+            marks.ended()
+            XCTAssertNil(grading.renderState(for: OrganizeStack(items: [items[0]])), "the clip that rendered has no mark")
+            XCTAssertEqual(
+                grading.renderState(for: OrganizeStack(items: [items[1]])),
+                .failed("Reading \(items[1].primary.name) failed: stalled.")
+            )
+
+            // Queued again: the failure gives way to Queued; a clean end clears it.
+            let again = grading.trackRenderJob(keys: [keys[1]])
+            XCTAssertEqual(grading.renderState(for: OrganizeStack(items: [items[1]])), .queued)
+            again.ended()
+            XCTAssertNil(grading.renderState(for: OrganizeStack(items: [items[1]])))
+        }
+    }
+
+    func testAJobThatThrowsMarksEveryNamedClipFailed() async throws {
+        try await withSandbox { root, _, workspace in
+            let grading = try XCTUnwrap(workspace.grading)
+            let items = try makeItems(in: root, log: 1, flat: 0)
+            let key = ClipGrading.fileKey(items[0].primary)
+            let marks = grading.trackRenderJob(keys: [key])
+            XCTAssertThrowsError(try marks.failures.watching(clips: [(key: key, name: items[0].primary.name)], failures: { (_: Int) in [] }) {
+                throw ToolkitError.commandFailed("No graded copy was made. \(items[0].primary.name): Reading it failed.")
+            })
+            marks.ended()
+            XCTAssertEqual(grading.renderState(for: OrganizeStack(items: items)), .failed("Reading it failed."))
+        }
+    }
+
+    func testAStoppedJobLeavesNoFailureMark() async throws {
+        try await withSandbox { root, _, workspace in
+            let grading = try XCTUnwrap(workspace.grading)
+            let items = try makeItems(in: root, log: 1, flat: 0)
+            let key = ClipGrading.fileKey(items[0].primary)
+            let marks = grading.trackRenderJob(keys: [key])
+            XCTAssertThrowsError(try marks.failures.watching(clips: [(key: key, name: items[0].primary.name)], failures: { (_: Int) in [] }) {
+                throw CancellationError()
+            })
+            marks.ended()
+            XCTAssertNil(grading.renderState(for: OrganizeStack(items: items)))
+        }
+    }
 }

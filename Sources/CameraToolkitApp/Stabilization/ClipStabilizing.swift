@@ -347,7 +347,10 @@ final class ClipStabilizing {
                 },
                 jobID: jobID,
                 operation: { progress in
-                    try Self.runStabilize(requests, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
+                    let clips = requests.map { (key: $0.sourceKey, name: $0.source.lastPathComponent) }
+                    return try marks.failures.watching(clips: clips, failures: { $0.failures }) {
+                        try Self.runStabilize(requests, stabilizer: stabilizer, isStopped: { stop.isStopped }, progress: progress)
+                    }
                 },
                 completion: { [weak self] (outcome: ClipGrading.RenderOutcome) in
                     for eventID in eventIDs { self?.workspace.refreshEditTags(for: eventID) }
