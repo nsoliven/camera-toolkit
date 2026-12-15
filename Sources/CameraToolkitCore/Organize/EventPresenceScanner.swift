@@ -204,6 +204,10 @@ public enum EventPresenceScanner {
     /// `archiveListingFailed` says a listing was attempted and did not
     /// answer: the NAS place of every file on a mounted NAS is then
     /// `.unknown` — not asked per file, and never missing or present.
+    /// `checkArchive` false leaves the NAS place `.unknown` without touching
+    /// the share at all, for a caller that never reads it (Apply's plan
+    /// lists the few NAS folders it needs itself): on a busy share a stat
+    /// per file can take seconds each.
     public static func scan(
         event: SavedCameraEvent,
         assignments: [PhotoEventAssignment],
@@ -214,7 +218,8 @@ public enum EventPresenceScanner {
         nasVerified: [String: Date]? = nil,
         nasFacts: [String: NASSyncStore.VerifiedFact]? = nil,
         archiveListing: NASTreeListing? = nil,
-        archiveListingFailed: Bool = false
+        archiveListingFailed: Bool = false,
+        checkArchive: Bool = true
     ) -> EventPresenceSummary? {
         let mounted = mountedVolumes ?? VolumeInfo.mountedVolumePaths()
         let listingRoot = NASSyncStore.standardizedRoot(locations.nasRoot.path)
@@ -301,7 +306,7 @@ public enum EventPresenceScanner {
                 )
             }
             if let pauseGate {
-                for url in [source, drive, other, archive].compactMap({ $0 }) {
+                for url in [source, drive, other, checkArchive ? archive : nil].compactMap({ $0 }) {
                     guard pauseGate.waitIfPaused(
                         for: url,
                         shouldStop: { Task<Never, Never>.isCancelled }
@@ -348,7 +353,7 @@ public enum EventPresenceScanner {
                 let legacyState = probe(legacyArchive, assignment.fileSize, mounted)
                 return legacyState == .present ? (legacyArchive, .present, true) : (archive, .missing, false)
             }
-            let archiveResolved = resolveArchive()
+            let archiveResolved = checkArchive ? resolveArchive() : (archive, .unknown, false)
             // "Verified" is a record's word about a file, so it only counts
             // for the file in front of us: the record must be about a copy of
             // this size, and — when a drive copy is here — about that drive

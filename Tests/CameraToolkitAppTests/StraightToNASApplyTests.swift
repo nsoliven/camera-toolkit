@@ -251,6 +251,88 @@ final class StraightToNASApplyTests: XCTestCase {
         }
     }
 
+    /// Apply from a card looks only at the card's files and never asks the
+    /// NAS about a file one at a time. A busy share answered single stats in
+    /// up to half a minute, and the plan used to stat every file of every
+    /// event the card touched — thousands — so the sheet never opened.
+    func testApplyFromACardLooksOnlyAtItsFilesAndNeverStatsTheNAS() async throws {
+        try await withSandbox(createNAS: true) { root, model, workspace in
+            let (card, events) = try sortCard(root: root, model: model, workspace: workspace)
+            // Beach Day also holds a file from a second card.
+            let second = root.appendingPathComponent("Second Card/DCIM/100MSDCF", isDirectory: true)
+            let file = second.appendingPathComponent("DSC00004.ARW")
+            try write(file, String(repeating: "frame 4 ", count: 200))
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            model.updateConfiguration {
+                $0.photoEventAssignments.append(PhotoEventAssignment(
+                    sourceRootPath: second.path,
+                    relativePath: "DSC00004.ARW",
+                    fileSize: (attributes[.size] as! NSNumber).int64Value,
+                    modifiedAt: attributes[.modificationDate] as! Date,
+                    eventID: events[0].id,
+                    deviceID: "sony-a7v"
+                ))
+            }
+            @MainActor func plan(onlyUnder folder: URL?, log: ApplyProbeLog) -> OrganizeApplyPlan {
+                EventsWorkspace.buildApplyPlan(
+                    events: events.compactMap { workspace.event($0.id) }, configuration: model.configuration,
+                    locations: workspace.locations, onlyUnder: folder?.path, title: "Apply",
+                    unsortedRoots: [card, second], probe: log.probe
+                )
+            }
+
+            let cardLog = ApplyProbeLog()
+            let fromCard = plan(onlyUnder: card, log: cardLog)
+            XCTAssertEqual(fromCard.nasCopyCount, 3, "the card's three files go straight to the NAS")
+            let looked = cardLog.paths
+            XCTAssertTrue(looked.contains { $0.hasPrefix(card.path + "/") })
+            XCTAssertEqual(looked.filter { $0.hasPrefix(second.path + "/") }, [], "the second card's file is not looked at")
+            let library = root.appendingPathComponent("Library").path + "/"
+            XCTAssertEqual(looked.filter { $0.hasPrefix(library) }, [], "nothing on the NAS is stat'ed")
+
+            // From the event board (no folder) every file of the events counts.
+            let boardLog = ApplyProbeLog()
+            let fromBoard = plan(onlyUnder: nil, log: boardLog)
+            XCTAssertEqual(fromBoard.nasCopyCount, 4)
+            XCTAssertTrue(boardLog.paths.contains { $0.hasPrefix(second.path + "/") })
+            XCTAssertEqual(boardLog.paths.filter { $0.hasPrefix(library) }, [])
+        }
+    }
+
+    /// A second Apply… while the plan is still being checked waits for that
+    /// check rather than starting another (a dozen clicks used to run a
+    /// dozen full checks at once); Apply… for other files replaces it, and
+    /// only the newest plan opens.
+    func testASecondApplyClickWaitsForTheCheckUnderWay() async throws {
+        try await withSandbox(createNAS: true) { root, model, workspace in
+            let (card, events) = try sortCard(root: root, model: model, workspace: workspace)
+            let ids = events.map(\.id)
+
+            workspace.prepareApply(eventIDs: ids, title: "Apply", onlyUnder: card.path)
+            XCTAssertEqual(model.statusMessage, "Checking where every sorted file is…")
+            XCTAssertTrue(workspace.isPreparingApply(onlyUnder: card.path), "the card's Apply… spins")
+            XCTAssertFalse(workspace.isPreparingApply(forEvent: ids[0]), "the event board's buttons do not")
+            workspace.prepareApply(eventIDs: ids, title: "Apply", onlyUnder: card.path)
+            XCTAssertEqual(model.statusMessage, "Still checking where every sorted file is…")
+            try await waitUntil { workspace.pendingApplyPlan != nil }
+            XCTAssertFalse(workspace.isPreparingApply(onlyUnder: card.path))
+            XCTAssertEqual(workspace.pendingApplyPlan?.nasCopyCount, 3)
+            workspace.pendingApplyPlan = nil
+
+            // The event board's Apply… while the card's is being checked.
+            workspace.prepareApply(eventIDs: ids, title: "Apply", onlyUnder: card.path)
+            workspace.prepareApply(eventIDs: [ids[0]], title: "Put Beach Day on the Buffer")
+            XCTAssertTrue(workspace.isPreparingApply(forEvent: ids[0]))
+            XCTAssertFalse(workspace.isPreparingApply(onlyUnder: card.path))
+            try await waitUntil { workspace.pendingApplyPlan != nil }
+            XCTAssertEqual(workspace.pendingApplyPlan?.title, "Put Beach Day on the Buffer")
+            XCTAssertNil(workspace.preparingApply)
+            // The replaced check never opens its (partial) plan over it.
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(workspace.pendingApplyPlan?.title, "Put Beach Day on the Buffer")
+        }
+    }
+
     func testWithNeitherTheDriveNorTheNASTheMessageNamesTheMissingDrive() async throws {
         try await withSandbox(createNAS: false) { root, model, workspace in
             let (card, events) = try sortCard(root: root, model: model, workspace: workspace)
@@ -720,6 +802,20 @@ final class StraightToNASApplyTests: XCTestCase {
                 return
             }
             try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
+
+/// Every path an Apply plan's sweep probes, answered as the filesystem
+/// answers it.
+private final class ApplyProbeLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var probed: [String] = []
+    var paths: [String] { lock.withLock { probed } }
+    var probe: EventPresenceScanner.PresenceProbe {
+        { [self] url, size, mounted in
+            if let url { lock.withLock { probed.append(url.path) } }
+            return EventPresenceScanner.state(url, size: size, mounted: mounted)
         }
     }
 }

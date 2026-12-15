@@ -80,8 +80,10 @@ struct UnsortedBoardView: View {
                         } actions: {
                             Button("Show Applied") { hideApplied = false }
                             if let result, workspace.sortedFiles(in: result).files > 0 {
-                                Button("Apply…") { workspace.prepareApply(sourceLocationID: location.id) }
-                                    .buttonStyle(.borderedProminent)
+                                ApplyPlanButton(workspace: workspace, title: "Apply…", plan: .under(result.rootPath)) {
+                                    workspace.prepareApply(sourceLocationID: location.id)
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
                         }
                         .frame(maxHeight: .infinity)
@@ -341,7 +343,7 @@ struct UnsortedBoardView: View {
                 .help((workspace.undoMenuTitle ?? "Undo") + " (⌘Z)")
                 // Apply only opens the plan sheet; nothing moves until the
                 // plan is confirmed there.
-                Button("Apply…") {
+                ApplyPlanButton(workspace: workspace, title: "Apply…", plan: .under(result.rootPath)) {
                     workspace.prepareApply(sourceLocationID: location.id)
                 }
                 .buttonStyle(.glassProminent)
@@ -703,11 +705,13 @@ private struct UnsortedApplyBanner: View {
                     line(
                         symbol: "tray.and.arrow.down.fill",
                         text: UnsortedApplyBannerText.text(files: waiting.files, bytes: waiting.bytes),
-                        button: "Apply…",
                         help: "Review the plan — nothing moves until you confirm it.",
                         prominent: true
                     ) {
-                        workspace.prepareApply(sourceLocationID: location.id)
+                        ApplyPlanButton(workspace: workspace, title: "Apply…", plan: .under(result.rootPath)) {
+                            workspace.prepareApply(sourceLocationID: location.id)
+                        }
+                        .buttonStyle(.glassProminent)
                     }
                 }
                 if let clear, !clear.isEmpty {
@@ -716,11 +720,15 @@ private struct UnsortedApplyBanner: View {
                     line(
                         symbol: "checkmark.shield",
                         text: CardClearWording.bannerLine(clear),
-                        button: clear.offersClear ? "Clear from Card…" : nil,
                         help: "Re-checks every copy first, then permanently deletes only matching files from the card. Asks you to confirm.",
                         prominent: false
                     ) {
-                        Task { await workspace.requestClearFromCard(location.id) }
+                        if clear.offersClear {
+                            Button("Clear from Card…") {
+                                Task { await workspace.requestClearFromCard(location.id) }
+                            }
+                            .buttonStyle(.glass)
+                        }
                     }
                 }
             }
@@ -732,10 +740,9 @@ private struct UnsortedApplyBanner: View {
     private func line(
         symbol: String,
         text: String,
-        button: String?,
         help: String,
         prominent: Bool,
-        action: @escaping () -> Void
+        @ViewBuilder button: () -> some View
     ) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
@@ -747,18 +754,10 @@ private struct UnsortedApplyBanner: View {
                 .truncationMode(.tail)
                 .layoutPriority(-1)
             Spacer(minLength: 8)
-            if let button {
-                Group {
-                    if prominent {
-                        Button(button, action: action).buttonStyle(.glassProminent)
-                    } else {
-                        Button(button, action: action).buttonStyle(.glass)
-                    }
-                }
+            button()
                 .controlSize(.small)
                 .help(help)
                 .fixedSize()
-            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)

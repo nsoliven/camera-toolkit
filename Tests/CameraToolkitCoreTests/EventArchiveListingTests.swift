@@ -81,6 +81,19 @@ final class EventArchiveListingTests: XCTestCase {
         }
     }
 
+    /// Every path the sweep probes, answered as the filesystem answers it.
+    private final class ProbeLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var probed: [String] = []
+        var paths: [String] { lock.withLock { probed } }
+        var probe: EventPresenceScanner.PresenceProbe {
+            { [self] url, size, mounted in
+                if let url { lock.withLock { probed.append(url.path) } }
+                return EventPresenceScanner.state(url, size: size, mounted: mounted)
+            }
+        }
+    }
+
     private func scan(
         _ f: Fixture,
         listing: NASTreeListing? = nil,
@@ -125,6 +138,42 @@ final class EventArchiveListingTests: XCTestCase {
         XCTAssertEqual(summary.onArchive, 1)
         XCTAssertEqual(summary.counts.archiveUnknown, 0)
         XCTAssertEqual(counter.nasStats, 0, "the listing replaced the per-file NAS stats")
+    }
+
+    /// Apply's plan never reads the NAS place, so it asks the sweep not to
+    /// look: no stat reaches the NAS or the legacy archive, the NAS place is
+    /// unknown, and every other place is answered as a full sweep answers it.
+    func testASweepThatSkipsTheNASNeverTouchesItAndAnswersTheRest() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try writeNASCopies(f)
+        let library = f.root.appendingPathComponent("Library").path
+        let log = ProbeLog()
+        let skipped = try XCTUnwrap(EventPresenceScanner.scan(
+            event: f.event,
+            assignments: f.assignments,
+            locations: f.locations,
+            mountedVolumes: VolumeInfo.mountedVolumePaths(),
+            probe: log.probe,
+            checkArchive: false
+        ))
+        let full = try scan(f)
+
+        XCTAssertFalse(log.paths.isEmpty, "the card and drive places are still asked")
+        XCTAssertEqual(log.paths.filter { $0.hasPrefix(library + "/") }, [], "nothing on the NAS is stat'ed")
+        XCTAssertEqual(Set(skipped.assets.map(\.archive)), [.unknown])
+        XCTAssertTrue(skipped.assets.allSatisfy { $0.archiveVerifiedAt == nil })
+        for name in ["A.ARW", "B.ARW", "C.ARW"] {
+            let quick = try asset(skipped, name)
+            let thorough = try asset(full, name)
+            XCTAssertEqual(quick.source, thorough.source, name)
+            XCTAssertEqual(quick.drive, thorough.drive, name)
+            XCTAssertEqual(quick.otherDrive, thorough.otherDrive, name)
+            XCTAssertEqual(quick.sourcePath, thorough.sourcePath, name)
+            XCTAssertEqual(quick.drivePath, thorough.drivePath, name)
+            XCTAssertEqual(quick.sourceIsDriveCopy, thorough.sourceIsDriveCopy, name)
+        }
+        XCTAssertEqual(try asset(full, "A.ARW").archive, .present, "the full sweep still finds the NAS copy")
     }
 
     func testAListedFileIsPresentButNotVerifiedWithoutASyncRecord() throws {
