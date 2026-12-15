@@ -97,6 +97,25 @@ public enum NASDirectApply {
         return vouched
     }
 
+    /// The same answer, asking the NAS only where it can matter: a folder
+    /// is listed only when a verified record points into it, since a file
+    /// without one is never vouched for whatever the listing says. With
+    /// `nasUsable` false the records are all there is, as above.
+    public static func vouchedSources(
+        _ candidates: [(sourcePath: String, mirrorPath: String, byteCount: Int64)],
+        records: [String: NASSyncRecord],
+        nasRoot: String,
+        nasUsable: Bool,
+        list: (String) throws -> [DirectoryListingEntry] = DirectoryListing.list
+    ) -> Set<String> {
+        let recorded = candidates.filter { records[NASSyncStore.pathKey($0.mirrorPath)]?.state == .verified }
+        guard !recorded.isEmpty else { return [] }
+        let present = nasUsable
+            ? presentOnNAS(recorded.map { ($0.mirrorPath, $0.byteCount) }, nasRoot: nasRoot, list: list)
+            : nil
+        return vouchedSources(recorded, records: records, presentOnNAS: present)
+    }
+
     /// `NASSyncStore.pathKey`s of the mirror paths whose NAS file is a
     /// regular file of the given size — one `DirectoryListing` per folder,
     /// nothing opened or hashed. A folder that cannot be listed vouches for

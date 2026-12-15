@@ -921,7 +921,11 @@ struct EventStorageSlots {
             state: presenceCounts == nil ? .unknown : (offline ? .offline : (total > 0 && onDrive == total && onOther == 0 ? .complete : .partial))
         ) {
             if needsDrive > 0 {
-                Button(policy == .buffer ? "Put on Buffer…" : "Move to Private…") {
+                ApplyPlanButton(
+                    workspace: workspace,
+                    title: policy == .buffer ? "Put on Buffer…" : "Move to Private…",
+                    plan: .event(event.id)
+                ) {
                     // The counts cover the whole family, so the apply does
                     // too — each subevent's files land in its own nested
                     // folder.
@@ -959,7 +963,11 @@ struct EventStorageSlots {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button(policy == .buffer ? "Put on Buffer…" : "Move to Private…") {
+                ApplyPlanButton(
+                    workspace: workspace,
+                    title: policy == .buffer ? "Put on Buffer…" : "Move to Private…",
+                    plan: .event(event.id)
+                ) {
                     workspace.prepareApply(
                         eventIDs: workspace.eventFamily(event.id).map(\.id),
                         title: policy == .buffer ? "Put \(event.name) on the Buffer" : "Move \(event.name) to Private staging"

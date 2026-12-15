@@ -69,6 +69,14 @@ struct RenameEventRequest: Identifiable {
     var eventID: UUID
 }
 
+/// The files an Apply plan is checked for: its events, and the card or
+/// folder when Apply came from one — the root path exactly as the board
+/// passed it, so a view can compare it without standardizing a path.
+struct ApplyPlanScope: Equatable {
+    var eventIDs: Set<UUID>
+    var root: String?
+}
+
 /// Pending "Scan for Faces" sheet — the unsorted location or event to
 /// scan; the sheet picks quality and whether Fast pins the Mac before the
 /// job starts.
@@ -785,6 +793,12 @@ final class EventsWorkspace {
     var renameRequest: RenameEventRequest?
     var faceScanRequest: FaceScanRequest?
     var pendingApplyPlan: OrganizeApplyPlan?
+    /// What the Apply plan being checked covers, from Apply… until its sheet
+    /// opens (or the status line says there is nothing to do). Its Apply…
+    /// buttons spin meanwhile (`ApplyPlanButton`), and another click for the
+    /// same files waits for it rather than starting a second check.
+    private(set) var preparingApply: ApplyPlanScope?
+    @ObservationIgnored private var applyPlanBuild: Task<OrganizeApplyPlan, Never>?
     /// Per event: sorted files the last Apply plan found already in the
     /// event as byte-identical copies. Not pending — the event has them.
     var applyDuplicateSourceKeys: [UUID: Set<String>] = [:]
@@ -5090,6 +5104,19 @@ final class EventsWorkspace {
 
     // MARK: - Apply (put originals where their event keeps them)
 
+    /// Whether the Apply plan being checked is the one for this card or
+    /// folder (its scan's root path).
+    func isPreparingApply(onlyUnder root: String) -> Bool {
+        preparingApply?.root == root
+    }
+
+    /// Whether the Apply plan being checked was asked from an event's own
+    /// board (no card or folder) and covers this event.
+    func isPreparingApply(forEvent eventID: UUID) -> Bool {
+        guard let preparingApply, preparingApply.root == nil else { return false }
+        return preparingApply.eventIDs.contains(eventID)
+    }
+
     func prepareApply(sourceLocationID: UUID) {
         guard let location = location(sourceLocationID), let result = sources[sourceLocationID]?.result else { return }
         let eventIDs = Set(result.items.flatMap(\.files).compactMap { assignment(for: $0)?.eventID })
@@ -5102,6 +5129,16 @@ final class EventsWorkspace {
             model.statusMessage = "Sort some photos into an event first."
             return
         }
+        let scope = ApplyPlanScope(eventIDs: Set(events.map(\.id)), root: root)
+        // A second Apply… for the same files waits for the plan already
+        // being checked: every click used to start another full check, and
+        // a dozen of them at once only slowed each other down.
+        if preparingApply == scope {
+            model.statusMessage = "Still checking where every sorted file is…"
+            return
+        }
+        // Apply… for different files replaces the check under way.
+        applyPlanBuild?.cancel()
         let configuration = model.configuration
         let locations = self.locations
         let unsortedRoots = unsortedLocations.map {
@@ -5109,19 +5146,26 @@ final class EventsWorkspace {
         }
         let gate = driveActivityGate
         model.statusMessage = "Checking where every sorted file is…"
+        let build = Task.detached(priority: .userInitiated) {
+            Self.buildApplyPlan(
+                events: events,
+                configuration: configuration,
+                locations: locations,
+                onlyUnder: root,
+                title: title,
+                unsortedRoots: unsortedRoots,
+                pauseGate: gate
+            )
+        }
+        applyPlanBuild = build
+        preparingApply = scope
         Task { @MainActor [weak self] in
-            let plan = await Task.detached(priority: .userInitiated) {
-                Self.buildApplyPlan(
-                    events: events,
-                    configuration: configuration,
-                    locations: locations,
-                    onlyUnder: root,
-                    title: title,
-                    unsortedRoots: unsortedRoots,
-                    pauseGate: gate
-                )
-            }.value
-            guard let self else { return }
+            let plan = await build.value
+            // A replaced check stopped part-way: its plan is not the whole
+            // answer, and the check that replaced it reports instead.
+            guard let self, applyPlanBuild == build else { return }
+            applyPlanBuild = nil
+            preparingApply = nil
             noteApplyCollisions(plan, events: events.map(\.id))
             if plan.isEmpty && !plan.hasCollisions {
                 model.statusMessage = ApplyPlanOverview.emptyPlanMessage(plan)
@@ -5162,7 +5206,9 @@ final class EventsWorkspace {
         nasAvailable: Bool? = nil,
         /// Test seam: whether a source file (its path) is on the event
         /// drive's volume; nil asks the filesystem.
-        sameVolume: ((String) -> Bool)? = nil
+        sameVolume: ((String) -> Bool)? = nil,
+        /// Test seam: the scanner's per-file probe; nil stats the file.
+        probe: EventPresenceScanner.PresenceProbe? = nil
     ) -> OrganizeApplyPlan {
         let mounted = VolumeInfo.mountedVolumePaths()
         let rootPrefix = root.map { EventStorageLocations.pathKey($0) + "/" }
@@ -5171,13 +5217,40 @@ final class EventsWorkspace {
         let nasUsable = nasAvailable ?? NASDirectApply.isNASUsable(locations)
         let catalogPath = NSString(string: configuration.catalogDatabasePath).expandingTildeInPath
         let catalogURL = catalogPath.isEmpty ? nil : URL(fileURLWithPath: catalogPath)
+        // Apply from a card or folder plans only the files under it, so only
+        // those are looked at: an event's files from other sources can be
+        // thousands, each a probe for nothing. `sourceURL` is the path the
+        // scan reports as `sourcePath`, so this is the same test the plan
+        // used to apply after scanning everything.
+        let wanted = Set(events.map(\.id))
+        var assignmentsByEvent: [UUID: [PhotoEventAssignment]] = [:]
+        for assignment in configuration.photoEventAssignments where wanted.contains(assignment.eventID) {
+            if let rootPrefix {
+                guard let source = locations.sourceURL(for: assignment)?.path,
+                      source.lowercased().hasPrefix(rootPrefix) else { continue }
+            }
+            assignmentsByEvent[assignment.eventID, default: []].append(assignment)
+        }
 
         for event in events {
+            if Task.isCancelled { break }
+            guard let assignments = assignmentsByEvent[event.id], !assignments.isEmpty else { continue }
             let policy = locations.resolvedPolicy(for: event)
             let driveRoot = locations.driveRoot(for: policy)
             let driveIsOffline = !VolumeInfo.isAvailable(driveRoot, mountedVolumes: mounted)
-            let assignments = configuration.photoEventAssignments.filter { $0.eventID == event.id }
-            guard let summary = EventPresenceScanner.scan(event: event, assignments: assignments, locations: locations, mountedVolumes: mounted, pauseGate: pauseGate) else { continue }
+            // The plan reads each file's source and drive places only. Its NAS
+            // question — is a copy already verified there? — is answered
+            // below with one listing per folder, so the scan never stats a
+            // file on the NAS.
+            guard let summary = EventPresenceScanner.scan(
+                event: event,
+                assignments: assignments,
+                locations: locations,
+                mountedVolumes: mounted,
+                probe: probe,
+                pauseGate: pauseGate,
+                checkArchive: false
+            ) else { continue }
             var candidates: [ApplyMoveCandidate] = []
             var copies: [String: OrganizeApplyPlan.CopyBatch] = [:]
             var nasBatches: [String: OrganizeApplyPlan.NASBatch] = [:]
@@ -5191,10 +5264,6 @@ final class EventsWorkspace {
             var copyBytes: Int64 = 0
             var nasBytes: Int64 = 0
 
-            func inScope(_ asset: EventAssetPresence) -> Bool {
-                guard let rootPrefix else { return true }
-                return asset.sourcePath.map { $0.lowercased().hasPrefix(rootPrefix) } ?? false
-            }
             func isSeparateSource(_ asset: EventAssetPresence) -> Bool {
                 asset.source == .present && !asset.sourceIsDriveCopy && asset.sourcePath != nil
                     && !(asset.sourcePath.map(CameraSupportFiles.isCameraGenerated) ?? false)
@@ -5206,21 +5275,21 @@ final class EventsWorkspace {
             // the drive. One catalog read per event.
             var mirrors: [String: String] = [:]
             var nasCandidates: [(sourcePath: String, mirrorPath: String, byteCount: Int64)] = []
-            for asset in summary.assets where asset.drive != .present && inScope(asset) && isSeparateSource(asset) {
+            for asset in summary.assets where asset.drive != .present && isSeparateSource(asset) {
                 guard let source = asset.sourcePath,
                       let mirror = NASDirectApply.mirrorPath(for: asset.assignment, event: event, locations: locations) else { continue }
                 mirrors[asset.id] = mirror
                 nasCandidates.append((source, mirror, asset.assignment.fileSize))
             }
             // With the NAS here, its copy must still be there at its size (one
-            // listing per folder); with the NAS away the record is all there
-            // is — enough not to copy the file again, never enough to clear.
+            // listing per folder a verified record points into); with the NAS
+            // away the record is all there is — enough not to copy the file
+            // again, never enough to clear.
             let vouched = nasCandidates.isEmpty ? Set<String>() : NASDirectApply.vouchedSources(
                 nasCandidates,
                 records: NASDirectApply.records(catalogURL: catalogURL, nasRoot: locations.nasRoot.path, mirrorPaths: nasCandidates.map(\.mirrorPath)),
-                presentOnNAS: nasUsable
-                    ? NASDirectApply.presentOnNAS(nasCandidates.map { ($0.mirrorPath, $0.byteCount) }, nasRoot: locations.nasRoot.path)
-                    : nil
+                nasRoot: locations.nasRoot.path,
+                nasUsable: nasUsable
             )
             let nasPrefix = locations.nasRoot.standardizedFileURL.path + "/"
             func sourceRoot(of asset: EventAssetPresence) -> String {
@@ -5241,13 +5310,8 @@ final class EventsWorkspace {
                 return same
             }
 
+            // Every asset here is under `root` (scoped before the scan).
             for asset in summary.assets {
-                if let rootPrefix {
-                    // `sourcePath` came out of the sweep already
-                    // standardized — a lowercase is the same key `pathKey`
-                    // would produce, without another realpath walk.
-                    guard let source = asset.sourcePath, source.lowercased().hasPrefix(rootPrefix) else { continue }
-                }
                 guard let drivePath = asset.drivePath else { continue }
                 let size = asset.assignment.fileSize
                 // A camera's own clip preview or LUT (`CameraSupportFiles`)
